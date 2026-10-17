@@ -46,6 +46,43 @@ export interface Message {
   created_at: string;
 }
 
+export interface OwnerDashboard {
+  generatedAt: string;
+  owner: {
+    id: string;
+    displayName: string;
+    email: string;
+    role: "owner";
+  };
+  system: {
+    database: string;
+    ai: "ready" | "unavailable";
+    configuredProviderCount: number;
+  };
+  stats: {
+    users: {
+      total: number;
+      newLast7Days: number;
+    };
+    conversations: {
+      total: number;
+      createdLast7Days: number;
+    };
+    messages: {
+      total: number;
+      last24Hours: number;
+    };
+    files: {
+      total: number;
+      indexed: number;
+      errors: number;
+    };
+    toolCalls: {
+      total: number;
+      failed: number;
+    };
+  };
+}
 export const api = {
   register: (email: string, password: string, displayName: string) =>
     request<{ token: string; user: { id: string; email: string; displayName: string; role: "owner" | "user" } }>("/auth/register", {
@@ -75,6 +112,8 @@ export const api = {
 
   getOwnerProfile: () =>
     request<{ owner: { id: string; displayName: string; email: string; role: "owner" } }>("/owner/me"),
+
+  getOwnerDashboard: () => request<OwnerDashboard>("/owner/dashboard"),
 };
 
 /**

@@ -324,3 +324,110 @@ input:focus, textarea:focus { border-color: var(--accent-baobab); }
     padding: 22px;
   }
 }
+
+/* Owner dashboard: live statistics and system status */
+.owner-dashboard-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin: 0 0 1.5rem;
+}
+
+.owner-dashboard-updated {
+  margin: 0;
+  font-size: 0.9rem;
+  opacity: 0.75;
+}
+
+.owner-refresh-button {
+  border: 1px solid rgba(127, 127, 127, 0.4);
+  border-radius: 10px;
+  padding: 0.7rem 1rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.owner-refresh-button:hover:not(:disabled) {
+  border-color: currentColor;
+}
+
+.owner-refresh-button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.owner-section {
+  margin: 1.75rem 0;
+}
+
+.owner-section-title {
+  margin: 0 0 1rem;
+  font-size: 1.25rem;
+}
+
+.owner-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  gap: 1rem;
+}
+
+.owner-metric-card {
+  min-width: 0;
+}
+
+.owner-metric-value {
+  margin: 0.65rem 0;
+  font-size: clamp(1.8rem, 4vw, 2.4rem);
+  line-height: 1.15;
+  font-weight: 750;
+  overflow-wrap: anywhere;
+}
+
+.owner-metric-detail {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  opacity: 0.78;
+}
+
+.owner-system-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: 1rem;
+}
+
+.owner-system-state {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 0.5rem;
+  padding: 0.35rem 0.7rem;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.owner-system-state[data-state="ready"] {
+  background: rgba(22, 163, 74, 0.13);
+}
+
+.owner-system-state[data-state="bad"] {
+  background: rgba(220, 38, 38, 0.13);
+}
+
+.owner-system-note {
+  margin: 0.75rem 0 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  opacity: 0.78;
+}
+
+.owner-dashboard-error {
+  margin: 0 0 1rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid rgba(220, 38, 38, 0.45);
+  border-radius: 10px;
+}
