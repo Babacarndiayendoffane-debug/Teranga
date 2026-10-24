@@ -431,3 +431,270 @@ input:focus, textarea:focus { border-color: var(--accent-baobab); }
   border: 1px solid rgba(220, 38, 38, 0.45);
   border-radius: 10px;
 }
+
+/* Voice interaction */
+.composer {
+  align-items: stretch;
+}
+
+.composer textarea {
+  min-width: 0;
+}
+
+.composer-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.voice-btn,
+.speak-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.voice-btn {
+  min-width: 46px;
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--text-secondary);
+  background: var(--bg-panel);
+}
+
+.voice-btn.is-active {
+  background: var(--accent-baobab);
+  color: #1a1206;
+  border-color: var(--accent-baobab);
+}
+
+.voice-btn:disabled,
+.composer .send-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.voice-btn:focus-visible,
+.speak-btn:focus-visible {
+  outline: 2px solid var(--accent-baobab);
+  outline-offset: 2px;
+}
+
+.message-content {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: min(100%, 840px);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.message-row.user .message-content {
+  width: auto;
+  max-width: 88%;
+  margin-left: auto;
+  align-items: flex-end;
+}
+
+.message-content .message-bubble {
+  max-width: 100%;
+}
+
+.message-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.speak-btn {
+  min-height: 34px;
+  padding: 6px 10px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.speak-btn:hover {
+  background: var(--bg-panel);
+  border-color: var(--accent-baobab);
+}
+
+.voice-feedback {
+  padding: 0 32px 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.voice-feedback-error {
+  color: #f5b8b8;
+}
+
+.voice-privacy-note {
+  margin: 0;
+  padding: 0 32px 12px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  opacity: 0.85;
+}
+
+@media (max-width: 720px) {
+  .composer-actions {
+    gap: 6px;
+  }
+
+  .voice-btn {
+    min-width: 44px;
+    padding: 0 10px;
+  }
+
+  .composer .send-btn,
+  .composer .stop-btn {
+    padding: 0 14px;
+  }
+
+  .voice-feedback,
+  .voice-privacy-note {
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+}
+
+/* Message editing */
+.editing-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 32px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.editing-cancel {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.editing-cancel:hover {
+  border-color: var(--accent-baobab);
+}
+
+@media (max-width: 720px) {
+  .editing-banner {
+    margin: 0 12px;
+  }
+}
+
+/* Pieces jointes dans TERANGA */
+.file-input-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.attach-btn {
+  border: 1px solid var(--border-color, #454545);
+  border-radius: 10px;
+  padding: 9px 12px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  font: inherit;
+}
+
+.attach-btn:hover:not(:disabled) {
+  background: rgba(128, 128, 128, 0.13);
+}
+
+.attach-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.pending-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  margin: 8px 0;
+  border: 1px solid var(--border-color, #454545);
+  border-radius: 12px;
+}
+
+.pending-attachment,
+.message-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  border: 1px solid var(--border-color, #454545);
+  border-radius: 9px;
+  padding: 7px 10px;
+  font-size: 0.86rem;
+}
+
+.pending-attachment-name {
+  overflow-wrap: anywhere;
+}
+
+.pending-attachment button {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 1.1rem;
+}
+
+.message-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.message-attachment-chip {
+  overflow-wrap: anywhere;
+}
+
+.attachment-size {
+  opacity: 0.7;
+  font-size: 0.78rem;
+}
+
+@media (max-width: 600px) {
+  .attach-btn {
+    padding: 8px;
+    font-size: 0.82rem;
+  }
+
+  .pending-attachment,
+  .message-attachment-chip {
+    font-size: 0.8rem;
+  }
+}

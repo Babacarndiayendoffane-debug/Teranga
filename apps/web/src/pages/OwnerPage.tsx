@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type OwnerDashboard } from "../lib/api";
 
@@ -223,9 +223,20 @@ export function OwnerPage() {
                     {aiReady ? "Disponible" : "Indisponible"}
                   </span>
                   <p className="owner-system-note">
-                    {formatNumber(dashboard.system.configuredProviderCount)}{" "}
-                    service(s) IA configuré(s).
+                    {formatNumber(dashboard.system.configuredProviderCount)} service(s) configuré(s).
+                    {" "}{formatNumber(dashboard.system.reachableProviderCount)} opérationnel(s).
+                    {" "}{formatNumber(dashboard.system.unavailableProviderCount)} indisponible(s).
                   </p>
+                  {dashboard.system.aiCheckedAt ? (
+                    <p className="owner-system-note">
+                      Dernière vérification : {formatDate(dashboard.system.aiCheckedAt)}.
+                      Les résultats sont conservés pendant 60 secondes.
+                    </p>
+                  ) : (
+                    <p className="owner-system-note">
+                      Aucun contrôle disponible : aucun service IA configuré.
+                    </p>
+                  )}
                 </article>
               </div>
             </section>

@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { requireAuth, type AuthedRequest } from "../../middleware/requireAuth.js";
 import { conversationRepo } from "../../db/repositories/conversationRepo.js";
+import { db } from "../../db/client.js";
 
 export const conversationRoutes = Router();
 conversationRoutes.use(requireAuth);
@@ -20,7 +21,17 @@ conversationRoutes.post("/", (req: AuthedRequest, res) => {
 conversationRoutes.get("/:id/messages", (req: AuthedRequest, res) => {
   const conv = conversationRepo.getById(req.params.id);
   if (!conv || conv.user_id !== req.userId) return res.status(404).json({ error: "Introuvable." });
-  res.json({ messages: conversationRepo.getMessages(req.params.id) });
+  const messages = conversationRepo.getMessages(req.params.id).map((message) => ({
+    ...message,
+    attachments: db.prepare(
+      `SELECT id, original_name, mime_type, size_bytes, status
+       FROM files
+       WHERE message_id = ? AND user_id = ?
+       ORDER BY created_at ASC`
+    ).all(message.id, req.userId),
+  }));
+
+  res.json({ messages });
 });
 
 const renameSchema = z.object({ title: z.string().min(1).max(200) });
@@ -40,3 +51,4 @@ conversationRoutes.delete("/:id", (req: AuthedRequest, res) => {
   conversationRepo.delete(req.params.id, req.userId!);
   res.status(204).send();
 });
+

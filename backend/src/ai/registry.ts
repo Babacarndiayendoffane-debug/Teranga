@@ -1,4 +1,4 @@
-﻿import type { AIProvider } from "./AIProvider.js";
+import type { AIProvider } from "./AIProvider.js";
 import { AnthropicProvider } from "./providers/AnthropicProvider.js";
 import { GeminiProvider } from "./providers/GeminiProvider.js";
 

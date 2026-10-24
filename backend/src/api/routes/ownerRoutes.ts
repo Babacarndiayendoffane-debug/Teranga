@@ -1,4 +1,4 @@
-﻿import { Router } from "express";
+import { Router } from "express";
 import {
   requireAuth,
   requireOwner,
@@ -6,7 +6,11 @@ import {
 } from "../../middleware/requireAuth.js";
 import { userRepo } from "../../db/repositories/userRepo.js";
 import { db } from "../../db/client.js";
-import { listAvailableProviders } from "../../ai/registry.js";
+import {
+  getProvider,
+  listAvailableProviders,
+} from "../../ai/registry.js";
+import { checkProviderHealth } from "../../ai/providerHealth.js";
 
 export const ownerRoutes = Router();
 
@@ -43,7 +47,7 @@ ownerRoutes.get(
   "/dashboard",
   requireAuth,
   requireOwner,
-  (req: AuthedRequest, res) => {
+  async (req: AuthedRequest, res) => {
     try {
       db.prepare("SELECT 1 AS ok").get();
 
@@ -55,7 +59,26 @@ ownerRoutes.get(
         });
       }
 
-      const configuredProviderCount = listAvailableProviders().length;
+      const providerIds = listAvailableProviders();
+
+      // Les contrôles sont parallèles et chaque contrôle possède son propre délai maximal.
+      const healthResults = await Promise.all(
+        providerIds.map((providerId) =>
+          checkProviderHealth(getProvider(providerId))
+        )
+      );
+
+      const configuredProviderCount = providerIds.length;
+      const reachableProviderCount = healthResults.filter(
+        (result) => result.status === "reachable"
+      ).length;
+      const unavailableProviderCount =
+        configuredProviderCount - reachableProviderCount;
+
+      const aiCheckedAt =
+        healthResults.length > 0
+          ? healthResults.map((result) => result.checkedAt).sort().at(-1)!
+          : null;
 
       const dashboard = {
         generatedAt: new Date().toISOString(),
@@ -69,8 +92,11 @@ ownerRoutes.get(
 
         system: {
           database: "ok",
-          ai: configuredProviderCount > 0 ? "ready" : "unavailable",
+          ai: reachableProviderCount > 0 ? "ready" : "unavailable",
           configuredProviderCount,
+          reachableProviderCount,
+          unavailableProviderCount,
+          aiCheckedAt,
         },
 
         stats: {

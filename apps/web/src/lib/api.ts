@@ -39,11 +39,22 @@ export interface Conversation {
   updated_at: string;
 }
 
+export interface UploadedFile {
+  id: string;
+  original_name: string;
+  mime_type: string;
+  size_bytes: number;
+  status: "uploaded" | "indexed" | "extracting" | "error";
+  note?: string;
+}
+
+export interface MessageAttachment extends UploadedFile {}
 export interface Message {
   id: string;
   role: "user" | "assistant" | "system" | "tool";
   content: string;
   created_at: string;
+  attachments?: MessageAttachment[];
 }
 
 export interface OwnerDashboard {
@@ -58,6 +69,9 @@ export interface OwnerDashboard {
     database: string;
     ai: "ready" | "unavailable";
     configuredProviderCount: number;
+    reachableProviderCount: number;
+    unavailableProviderCount: number;
+    aiCheckedAt: string | null;
   };
   stats: {
     users: {
@@ -110,6 +124,38 @@ export const api = {
 
   deleteConversation: (id: string) => request<void>(`/conversations/${id}`, { method: "DELETE" }),
 
+  uploadFiles: async (conversationId: string, files: File[]) => {
+    const token = getToken();
+    const formData = new FormData();
+
+    formData.append("conversationId", conversationId);
+
+    for (const file of files) {
+      formData.append("files", file);
+    }
+
+    const response = await fetch(`${API_BASE}/files`, {
+      method: "POST",
+      credentials: "include",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData,
+    });
+
+    const body = await response.json().catch(() => ({
+      error: "Impossible de lire la reponse du serveur.",
+    }));
+
+    if (!response.ok) {
+      throw new Error(body.error || `Erreur ${response.status}`);
+    }
+
+    return body as { files: UploadedFile[] };
+  },
+
+  deleteFile: (id: string) =>
+    request<void>(`/files/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   getOwnerProfile: () =>
     request<{ owner: { id: string; displayName: string; email: string; role: "owner" } }>("/owner/me"),
 
@@ -117,8 +163,8 @@ export const api = {
 };
 
 /**
- * Envoie un message et consomme le flux SSE de la rÃ©ponse.
- * Retourne un AbortController permettant d'arrÃªter rÃ©ellement la gÃ©nÃ©ration.
+ * Envoie un message et consomme le flux SSE de la réponse.
+ * Retourne un AbortController permettant d'arrêter réellement la génération.
  */
 export function streamChat(
   conversationId: string,
@@ -127,7 +173,9 @@ export function streamChat(
     onDelta: (text: string) => void;
     onDone: () => void;
     onError: (error: string) => void;
-  }
+  },
+  editMessageId?: string,
+  fileIds?: string[]
 ): AbortController {
   const controller = new AbortController();
   const token = getToken();
@@ -141,7 +189,12 @@ export function streamChat(
           "Content-Type": "application/json",
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ conversationId, message }),
+        body: JSON.stringify({
+          conversationId,
+          message,
+          ...(editMessageId ? { editMessageId } : {}),
+          ...(fileIds?.length ? { fileIds } : {}),
+        }),
         signal: controller.signal,
       });
 
@@ -177,3 +230,4 @@ export function streamChat(
 
   return controller;
 }
+

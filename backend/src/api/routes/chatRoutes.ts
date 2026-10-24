@@ -5,6 +5,12 @@ import { conversationRepo, type Conversation } from "../../db/repositories/conve
 import { buildContext } from "../../ai/contextManager.js";
 import { getProvider } from "../../ai/registry.js";
 import { db } from "../../db/client.js";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { AIMessageAttachment } from "../../ai/AIProvider.js";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const UPLOAD_DIR = path.resolve(__dirname, "../../../uploads");
 
 export const chatRoutes = Router();
 chatRoutes.use(requireAuth);
@@ -12,27 +18,30 @@ chatRoutes.use(requireAuth);
 const chatSchema = z.object({
   conversationId: z.string(),
   message: z.string().min(1).max(32000),
+  editMessageId: z.string().min(1).optional(),
+  fileIds: z.array(z.string().min(1)).max(5).optional(),
 });
 
 /**
  * POST /api/chat
- * Pipeline rÃ©el : Utilisateur â†’ API â†’ Contexte â†’ AIProvider â†’ ModÃ¨le â†’
- * Streaming SSE â†’ Persistance â†’ Client. Aucune rÃ©ponse simulÃ©e : si
- * ANTHROPIC_API_KEY n'est pas configurÃ©, une erreur explicite est renvoyÃ©e
- * plutÃ´t qu'une fausse rÃ©ponse.
+ * Pipeline réel : Utilisateur → API → Contexte → AIProvider → Modèle →
+ * Streaming SSE → Persistance → Client. Aucune réponse simulée : si
+ * ANTHROPIC_API_KEY n'est pas configuré, une erreur explicite est renvoyée
+ * plutôt qu'une fausse réponse.
  *
- * Toute la logique avant l'ouverture du flux SSE est protÃ©gÃ©e par des
+ * Toute la logique avant l'ouverture du flux SSE est protégée par des
  * try/catch explicites (cas "erreur SQLite", "conversation inexistante", etc.),
  * car un handler async d'Express ne transforme pas automatiquement une
- * exception synchrone/rejetÃ©e en rÃ©ponse HTTP.
+ * exception synchrone/rejetée en réponse HTTP.
  */
 chatRoutes.post("/", async (req: AuthedRequest, res) => {
-  // --- Phase 1 : validation + chargement (rÃ©ponses JSON classiques en cas d'erreur) ---
+  // --- Phase 1 : validation + chargement (réponses JSON classiques en cas d'erreur) ---
   const parsed = chatSchema.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: "RequÃªte invalide : message vide ou conversationId manquant." });
+    return res.status(400).json({ error: "Requête invalide : message vide ou conversationId manquant." });
   }
-  const { conversationId, message } = parsed.data;
+  const { conversationId, message, editMessageId, fileIds = [] } = parsed.data;
+  const submittedFileIds = [...new Set(fileIds)];
 
   let conversation: Conversation;
   let modelConfig: any;
@@ -45,7 +54,39 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
 
     modelConfig = db.prepare(`SELECT * FROM model_configs WHERE id = ?`).get(conv.model_config_id);
     if (!modelConfig) {
-      return res.status(400).json({ error: "Aucun modÃ¨le configurÃ© pour cette conversation." });
+      return res.status(400).json({ error: "Aucun modèle configuré pour cette conversation." });
+    }
+
+    if (submittedFileIds.length !== fileIds.length) {
+      return res.status(400).json({ error: "Un même fichier ne peut pas être joint plusieurs fois." });
+    }
+
+    if (submittedFileIds.length > 0) {
+      const placeholders = submittedFileIds.map(() => "?").join(",");
+      const selectedFiles = db.prepare(
+        `SELECT id, mime_type FROM files
+         WHERE user_id = ? AND conversation_id = ?
+           AND message_id IS NULL AND id IN (${placeholders})`
+      ).all(req.userId, conversationId, ...submittedFileIds) as Array<{
+        id: string;
+        mime_type: string;
+      }>;
+
+      if (selectedFiles.length !== submittedFileIds.length) {
+        return res.status(400).json({
+          error: "Certains fichiers sont introuvables, déjà utilisés ou ne t'appartiennent pas.",
+        });
+      }
+
+      const includesImage = selectedFiles.some((file) =>
+        file.mime_type.startsWith("image/")
+      );
+
+      if (includesImage && !getProvider(modelConfig.provider).supportsVision()) {
+        return res.status(400).json({
+          error: "Le modèle sélectionné ne prend pas en charge l'analyse des images.",
+        });
+      }
     }
   } catch (err: any) {
     console.error("[chat/load]", err);
@@ -54,22 +95,122 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
 
   // --- Phase 2 : persistance du message utilisateur + construction du contexte ---
   let contextMessages: ReturnType<typeof buildContext>;
+  let messageIdForAttachments: string | null = editMessageId ?? null;
   try {
-    conversationRepo.addMessage(conversationId, "user", message);
+    if (editMessageId) {
+      const updated = conversationRepo.replaceUserMessageAndDeleteFollowing(
+        conversationId,
+        req.userId!,
+        editMessageId,
+        message
+      );
+
+      if (!updated) {
+        return res.status(404).json({
+          error: "Message utilisateur introuvable ou non modifiable.",
+        });
+      }
+    } else {
+      const savedUserMessage = conversationRepo.addMessage(conversationId, "user", message);
+      messageIdForAttachments = savedUserMessage.id;
+    }
+
+    if (submittedFileIds.length > 0 && messageIdForAttachments) {
+      const placeholders = submittedFileIds.map(() => "?").join(",");
+      const updateResult = db.prepare(
+        `UPDATE files SET message_id = ?
+         WHERE user_id = ? AND conversation_id = ? AND message_id IS NULL
+           AND id IN (${placeholders})`
+      ).run(
+        messageIdForAttachments,
+        req.userId,
+        conversationId,
+        ...submittedFileIds
+      );
+
+      if (updateResult.changes !== submittedFileIds.length) {
+        throw new Error("Impossible d'associer tous les fichiers au message.");
+      }
+    }
     const history = conversationRepo.getMessages(conversationId).map((m) => ({
       role: m.role as "user" | "assistant" | "system",
       content: m.content,
     }));
     contextMessages = buildContext(history);
+
+    if (messageIdForAttachments) {
+      const attachedFiles = db.prepare(
+        `SELECT f.id, f.original_name, f.stored_name, f.mime_type,
+                GROUP_CONCAT(dc.content, char(10)) AS extracted_text
+         FROM files f
+         LEFT JOIN document_chunks dc ON dc.file_id = f.id
+         WHERE f.message_id = ? AND f.user_id = ?
+         GROUP BY f.id
+         ORDER BY f.created_at ASC`
+      ).all(messageIdForAttachments, req.userId) as Array<{
+        id: string;
+        original_name: string;
+        stored_name: string;
+        mime_type: string;
+        extracted_text: string | null;
+      }>;
+
+      const aiAttachments: AIMessageAttachment[] = [];
+      let remainingTextBudget = 120_000;
+
+      for (const file of attachedFiles) {
+        if (file.mime_type.startsWith("image/")) {
+          const safeName = path.basename(file.stored_name);
+          const imageBytes = await readFile(path.join(UPLOAD_DIR, safeName));
+
+          aiAttachments.push({
+            name: file.original_name,
+            mimeType: file.mime_type,
+            data: imageBytes.toString("base64"),
+          });
+        } else {
+          const extractedText = (file.extracted_text ?? "")
+            .slice(0, remainingTextBudget)
+            .trim();
+
+          remainingTextBudget -= extractedText.length;
+
+          aiAttachments.push({
+            name: file.original_name,
+            mimeType: file.mime_type,
+            text: extractedText ||
+              "Aucun texte extractible n'a été trouvé dans ce fichier.",
+          });
+        }
+      }
+
+      if (aiAttachments.length > 0) {
+        let latestUserIndex = -1;
+
+        for (let index = contextMessages.length - 1; index >= 0; index--) {
+          if (contextMessages[index].role === "user") {
+            latestUserIndex = index;
+            break;
+          }
+        }
+
+        if (latestUserIndex >= 0) {
+          contextMessages[latestUserIndex] = {
+            ...contextMessages[latestUserIndex],
+            attachments: aiAttachments,
+          };
+        }
+      }
+    }
     if (history.length === 1) {
       conversationRepo.rename(conversationId, req.userId!, message.slice(0, 60));
     }
   } catch (err: any) {
     console.error("[chat/persist-user-message]", err);
-    return res.status(500).json({ error: "Erreur lors de l'enregistrement du message (base de donnÃ©es)." });
+    return res.status(500).json({ error: "Erreur lors de l'enregistrement du message (base de données)." });
   }
 
-  // --- Phase 3 : streaming SSE rÃ©el ---
+  // --- Phase 3 : streaming SSE réel ---
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
@@ -118,7 +259,7 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
         fullText += chunk.text;
         safeWrite(`data: ${JSON.stringify({ type: "delta", text: chunk.text })}\n\n`);
       } else if (chunk.type === "done") {
-        // Persiste mÃªme une rÃ©ponse partielle (cas annulation en cours de gÃ©nÃ©ration)
+        // Persiste même une réponse partielle (cas annulation en cours de génération)
         if (fullText.trim().length > 0) {
           try {
             conversationRepo.addMessage(conversationId, "assistant", fullText);
@@ -139,10 +280,11 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
     }
   } catch (err: any) {
     console.error("[chat/stream]", err.message);
-    safeWrite(`data: ${JSON.stringify({ type: "error", error: "Erreur inattendue pendant la gÃ©nÃ©ration." })}\n\n`);
+    safeWrite(`data: ${JSON.stringify({ type: "error", error: "Erreur inattendue pendant la génération." })}\n\n`);
   } finally {
     req.off("aborted", onClientAbort);
     res.off("close", onResponseClose);
     safeEnd();
   }
 });
+

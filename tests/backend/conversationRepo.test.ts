@@ -63,4 +63,65 @@ describe("conversationRepo", () => {
     conversationRepo.delete(conv.id, user.id);
     expect(conversationRepo.getById(conv.id)).toBeUndefined();
   });
+
+  it("edits a user message and removes only subsequent messages in that conversation", () => {
+    const user = makeUser("conv-edit-success@example.com");
+    const conv = conversationRepo.create(user.id);
+    const otherConv = conversationRepo.create(user.id, "Other conversation");
+
+    const target = conversationRepo.addMessage(conv.id, "user", "Original question");
+    conversationRepo.addMessage(conv.id, "assistant", "Old answer");
+    conversationRepo.addMessage(conv.id, "user", "Later question");
+    conversationRepo.addMessage(otherConv.id, "user", "Keep this message");
+
+    const updated = conversationRepo.replaceUserMessageAndDeleteFollowing(
+      conv.id,
+      user.id,
+      target.id,
+      "Corrected question"
+    );
+
+    expect(updated).toBe(true);
+
+    const editedHistory = conversationRepo.getMessages(conv.id);
+    expect(editedHistory).toHaveLength(1);
+    expect(editedHistory[0].id).toBe(target.id);
+    expect(editedHistory[0].content).toBe("Corrected question");
+
+    const otherHistory = conversationRepo.getMessages(otherConv.id);
+    expect(otherHistory).toHaveLength(1);
+    expect(otherHistory[0].content).toBe("Keep this message");
+  });
+
+  it("refuses to edit another user's message or an assistant message", () => {
+    const owner = makeUser("conv-edit-owner@example.com");
+    const otherUser = makeUser("conv-edit-other@example.com");
+    const conv = conversationRepo.create(owner.id);
+
+    const userMessage = conversationRepo.addMessage(conv.id, "user", "Original");
+    const assistantMessage = conversationRepo.addMessage(conv.id, "assistant", "Answer");
+
+    expect(
+      conversationRepo.replaceUserMessageAndDeleteFollowing(
+        conv.id,
+        otherUser.id,
+        userMessage.id,
+        "Unauthorized edit"
+      )
+    ).toBe(false);
+
+    expect(
+      conversationRepo.replaceUserMessageAndDeleteFollowing(
+        conv.id,
+        owner.id,
+        assistantMessage.id,
+        "Edit assistant"
+      )
+    ).toBe(false);
+
+    const history = conversationRepo.getMessages(conv.id);
+    expect(history).toHaveLength(2);
+    expect(history[0].content).toBe("Original");
+    expect(history[1].content).toBe("Answer");
+  });
 });

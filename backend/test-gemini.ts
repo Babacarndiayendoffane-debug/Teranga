@@ -7,7 +7,7 @@ const ai = new GoogleGenAI({
 
 const response = await ai.models.generateContent({
   model: "gemini-3.6-flash",
-  contents: "Réponds uniquement : TERANGA GEMINI OK",
+  contents: "RÃ©ponds uniquement : TERANGA GEMINI OK",
 });
 
 console.log(response.text);

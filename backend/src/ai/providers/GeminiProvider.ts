@@ -1,10 +1,12 @@
 import { GoogleGenAI } from "@google/genai";
+import type { Part } from "@google/genai";
 import type { AIProvider, CompletionRequest, StreamChunk } from "../AIProvider.js";
 
 export class GeminiProvider implements AIProvider {
   readonly id = "gemini";
 
   private client: GoogleGenAI;
+  private apiKey: string;
 
   constructor(apiKey: string | undefined) {
     if (!apiKey) {
@@ -13,11 +15,32 @@ export class GeminiProvider implements AIProvider {
       );
     }
 
+    this.apiKey = apiKey;
     this.client = new GoogleGenAI({ apiKey });
   }
 
+  async checkAvailability(signal: AbortSignal): Promise<void> {
+    const response = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
+      {
+        method: "GET",
+        headers: { "x-goog-api-key": this.apiKey },
+        signal,
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(`Gemini connectivity check failed with HTTP ${response.status}.`);
+    }
+
+    const payload = await response.json() as { models?: unknown[] };
+
+    if (!Array.isArray(payload.models)) {
+      throw new Error("Unexpected response from the Gemini models API.");
+    }
+  }
   supportsVision(): boolean {
-    return false;
+    return true;
   }
 
   async *streamCompletion(
@@ -32,9 +55,28 @@ export class GeminiProvider implements AIProvider {
         .filter((m) => m.role !== "system")
         .map((m) => ({
           role: m.role === "assistant" ? "model" : "user",
-          parts: [{ text: m.content }],
-        }));
+          parts: [
+            ...(m.attachments ?? []).flatMap((attachment): Part[] => {
+              if (attachment.text?.trim()) {
+                return [{
+                  text: `Contenu du fichier ${attachment.name}:\n${attachment.text}`,
+                }];
+              }
 
+              if (attachment.data && attachment.mimeType.startsWith("image/")) {
+                return [{
+                  inlineData: {
+                    mimeType: attachment.mimeType,
+                    data: attachment.data,
+                  },
+                }];
+              }
+
+              return [];
+            }),
+            { text: m.content },
+          ],
+        }));
       const response = await this.client.models.generateContentStream({
         model: req.model,
         contents,
@@ -91,3 +133,5 @@ export class GeminiProvider implements AIProvider {
     }
   }
 }
+
+

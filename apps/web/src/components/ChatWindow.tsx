@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import rehypeHighlight from "rehype-highlight";
-import { api, streamChat, type Message } from "../lib/api";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
+import { api, streamChat, type Message, type UploadedFile } from "../lib/api";
 
 interface Props {
   conversationId: string;
@@ -15,73 +18,516 @@ interface DisplayMessage extends Partial<Message> {
   streaming?: boolean;
 }
 
+type RecognitionAlternativeLike = {
+  transcript: string;
+};
+
+type RecognitionResultLike = ArrayLike<RecognitionAlternativeLike>;
+
+interface RecognitionResultEventLike {
+  resultIndex: number;
+  results: ArrayLike<RecognitionResultLike>;
+}
+
+interface RecognitionErrorEventLike {
+  error?: string;
+}
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onstart: (() => void) | null;
+  onresult: ((event: RecognitionResultEventLike) => void) | null;
+  onerror: ((event: RecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+type SpeechWindow = Window & {
+  SpeechRecognition?: new () => BrowserSpeechRecognition;
+  webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+};
+
 export function ChatWindow({ conversationId, onFirstMessage }: Props) {
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [input, setInput] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [isListening, setIsListening] = useState(false);
+  const [speakingIndex, setSpeakingIndex] = useState<number | null>(null);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const speakingIndexRef = useRef<number | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setMessages([]);
     setError(null);
-    api.getMessages(conversationId).then((r) =>
-      setMessages(r.messages.filter((m) => m.role === "user" || m.role === "assistant") as DisplayMessage[])
-    );
-    // Si l'utilisateur change de conversation pendant une génération en cours,
-    // on annule réellement le flux réseau plutôt que de le laisser tourner dans le vide.
+    setVoiceError(null);
+    setInput("");
+    setEditingMessageId(null);
+    setIsListening(false);
+    setSpeakingIndex(null);
+
+    api.getMessages(conversationId)
+      .then((result) => {
+        setMessages(
+          result.messages.filter(
+            (message) =>
+              message.role === "user" || message.role === "assistant"
+          ) as DisplayMessage[]
+        );
+      })
+      .catch(() => {
+        setError("Impossible de charger l'historique de cette conversation.");
+      });
+
     return () => {
       abortRef.current?.abort();
+
+      const recognition = recognitionRef.current;
+      if (recognition) {
+        recognition.onstart = null;
+        recognition.onresult = null;
+        recognition.onerror = null;
+        recognition.onend = null;
+        recognition.abort();
+        recognitionRef.current = null;
+      }
+
+      const utterance = utteranceRef.current;
+      if (utterance) {
+        utterance.onend = null;
+        utterance.onerror = null;
+        utteranceRef.current = null;
+      }
+
+      speakingIndexRef.current = null;
+
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
     };
   }, [conversationId]);
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+    scrollRef.current?.scrollTo({
+      top: scrollRef.current.scrollHeight,
+      behavior: "smooth",
+    });
   }, [messages]);
 
-  function handleSend() {
-    const text = input.trim();
-    if (!text || isGenerating) return;
+  function handleToggleListening() {
+    if (isGenerating) {
+      setVoiceError(
+        "Arrête la génération actuelle avant de démarrer la dictée."
+      );
+      return;
+    }
+
+    if (isListening) {
+      recognitionRef.current?.stop();
+      return;
+    }
+
+    const speechWindow = window as SpeechWindow;
+    const Recognition =
+      speechWindow.SpeechRecognition ??
+      speechWindow.webkitSpeechRecognition;
+
+    if (!Recognition) {
+      setVoiceError(
+        "La dictée vocale n'est pas prise en charge par ce navigateur. Essaie une version récente de Chrome ou Edge."
+      );
+      return;
+    }
+
+    setVoiceError(null);
+
+    try {
+      const recognition = new Recognition();
+
+      recognition.lang = "fr-FR";
+      recognition.continuous = false;
+      recognition.interimResults = false;
+
+      recognition.onstart = () => {
+        setIsListening(true);
+      };
+
+      recognition.onresult = (event) => {
+        const parts: string[] = [];
+
+        for (
+          let index = event.resultIndex;
+          index < event.results.length;
+          index += 1
+        ) {
+          const transcript = event.results[index]?.[0]?.transcript;
+          if (transcript) parts.push(transcript);
+        }
+
+        const transcript = parts.join(" ").replace(/\s+/g, " ").trim();
+
+        if (transcript) {
+          setInput((current) =>
+            current.trim()
+              ? `${current.trim()} ${transcript}`
+              : transcript
+          );
+        } else {
+          setVoiceError("Aucune parole n'a été reconnue. Réessaie.");
+        }
+      };
+
+      recognition.onerror = (event) => {
+        const messages: Record<string, string> = {
+          "not-allowed":
+            "L'accès au microphone a été refusé. Autorise le microphone dans les paramètres du navigateur.",
+          "service-not-allowed":
+            "Le service de reconnaissance vocale n'est pas autorisé.",
+          "no-speech":
+            "Aucune parole détectée. Parle plus près du microphone et réessaie.",
+          network:
+            "La reconnaissance vocale a rencontré une erreur réseau.",
+          "language-not-supported":
+            "La reconnaissance vocale en français n'est pas disponible.",
+        };
+
+        setVoiceError(
+          messages[event.error ?? ""] ??
+            "La reconnaissance vocale a échoué. Vérifie le microphone et réessaie."
+        );
+        setIsListening(false);
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+        if (recognitionRef.current === recognition) {
+          recognitionRef.current = null;
+        }
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      setIsListening(false);
+      setVoiceError(
+        "Impossible de démarrer la dictée. Vérifie les autorisations du microphone."
+      );
+    }
+  }
+
+  function cancelSpeech() {
+    const current = utteranceRef.current;
+
+    if (current) {
+      current.onend = null;
+      current.onerror = null;
+      utteranceRef.current = null;
+    }
+
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+
+    speakingIndexRef.current = null;
+    setSpeakingIndex(null);
+  }
+
+  function handleSpeak(index: number, text: string) {
+    if (
+      !("speechSynthesis" in window) ||
+      typeof SpeechSynthesisUtterance === "undefined"
+    ) {
+      setVoiceError(
+        "La lecture vocale n'est pas prise en charge par ce navigateur."
+      );
+      return;
+    }
+
+    if (speakingIndexRef.current === index) {
+      cancelSpeech();
+      return;
+    }
+
+    cancelSpeech();
+    setVoiceError(null);
+
+    const plainText = text
+      .replace(/```[\s\S]*?```/g, " bloc de code omis ")
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, " $1 ")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+      .replace(/[*_~`>#]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!plainText) {
+      setVoiceError("Cette réponse ne contient aucun texte à lire.");
+      return;
+    }
+
+    const utterance = new SpeechSynthesisUtterance(plainText);
+    utterance.lang = "fr-FR";
+    utterance.rate = 1;
+    utterance.pitch = 1;
+
+    utterance.onend = () => {
+      if (utteranceRef.current === utterance) {
+        utteranceRef.current = null;
+        speakingIndexRef.current = null;
+        setSpeakingIndex(null);
+      }
+    };
+
+    utterance.onerror = () => {
+      if (utteranceRef.current === utterance) {
+        utteranceRef.current = null;
+        speakingIndexRef.current = null;
+        setSpeakingIndex(null);
+        setVoiceError("La lecture vocale n'a pas pu terminer la réponse.");
+      }
+    };
+
+    utteranceRef.current = utterance;
+    speakingIndexRef.current = index;
+    setSpeakingIndex(index);
+
+    window.speechSynthesis.speak(utterance);
+  }
+
+  function refreshMessages() {
+    void api.getMessages(conversationId)
+      .then((result) => {
+        setMessages(
+          result.messages.filter(
+            (message) =>
+              message.role === "user" || message.role === "assistant"
+          ) as DisplayMessage[]
+        );
+      })
+      .catch(() => {
+        setError("Impossible d'actualiser l'historique de la conversation.");
+      });
+  }
+
+  function handleEditMessage(message: DisplayMessage) {
+    if (!message.id || message.role !== "user" || isGenerating) return;
+
+    cancelSpeech();
+    setError(null);
+    setVoiceError(null);
+    setEditingMessageId(message.id);
+    setInput(message.content);
+    textareaRef.current?.focus();
+  }
+
+  function handleCancelEdit() {
+    setEditingMessageId(null);
     setInput("");
     setError(null);
+    textareaRef.current?.focus();
+  }
 
-    const wasEmpty = messages.length === 0;
-    setMessages((prev) => [...prev, { role: "user", content: text }, { role: "assistant", content: "", streaming: true }]);
+  function handleFilesSelected(event: ChangeEvent<HTMLInputElement>) {
+    const incoming = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = "";
+
+    if (incoming.length === 0) return;
+
+    if (selectedFiles.length + incoming.length > 5) {
+      setError("Tu peux joindre au maximum 5 fichiers par message.");
+      return;
+    }
+
+    const maximumSize = 10 * 1024 * 1024;
+    const oversized = incoming.find((file) => file.size > maximumSize);
+
+    if (oversized) {
+      setError(`Le fichier ${oversized.name} depasse la limite de 10 Mo.`);
+      return;
+    }
+
+    const allowedExtensions = [
+      ".pdf", ".docx", ".txt", ".md", ".csv",
+      ".png", ".jpg", ".jpeg", ".webp",
+    ];
+
+    const unsupported = incoming.find((file) => {
+      const extension = file.name.toLowerCase().match(/\.[^.]+$/)?.[0] ?? "";
+      return !allowedExtensions.includes(extension);
+    });
+
+    if (unsupported) {
+      setError(`Le format de ${unsupported.name} n'est pas pris en charge.`);
+      return;
+    }
+
+    setSelectedFiles((previous) => [...previous, ...incoming]);
+    setError(null);
+  }
+
+  function handleRemoveSelectedFile(index: number) {
+    setSelectedFiles((previous) =>
+      previous.filter((_file, fileIndex) => fileIndex !== index)
+    );
+  }
+  async function handleSend() {
+    const trimmedText = input.trim();
+
+    if ((!trimmedText && selectedFiles.length === 0) || isGenerating) {
+      return;
+    }
+
+    const text = trimmedText || "Analyse les fichiers joints.";
+
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setVoiceError(
+        "Dictée arrêtée. Vérifie le texte reconnu avant de l'envoyer."
+      );
+      return;
+    }
+
+    const messageIdToEdit = editingMessageId;
+    const targetIndex = messageIdToEdit
+      ? messages.findIndex(
+          (message) =>
+            message.id === messageIdToEdit && message.role === "user"
+        )
+      : -1;
+
+    if (messageIdToEdit && targetIndex < 0) {
+      setError("Ce message n'est plus disponible. Recharge la conversation et réessaie.");
+      return;
+    }
+
+    let uploadedFilesForMessage: UploadedFile[] = [];
+    let uploadedFileIds: string[] = [];
+
+    if (selectedFiles.length > 0) {
+      setIsGenerating(true);
+      setError(null);
+
+      try {
+        const result = await api.uploadFiles(conversationId, selectedFiles);
+        uploadedFilesForMessage = result.files;
+        uploadedFileIds = result.files.map((file) => file.id);
+        setSelectedFiles([]);
+      } catch (uploadError) {
+        setIsGenerating(false);
+        setError(
+          uploadError instanceof Error
+            ? uploadError.message
+            : "Impossible d'envoyer les fichiers."
+        );
+        return;
+      }
+    }
+    const wasEmpty = messages.length === 0 && !messageIdToEdit;
+
+    setInput("");
+    setEditingMessageId(null);
+    setError(null);
+    setVoiceError(null);
+
+    if (messageIdToEdit) {
+      const target = messages[targetIndex];
+
+      setMessages([
+        ...messages.slice(0, targetIndex),
+        { ...target, content: text, attachments: [...(target.attachments ?? []), ...uploadedFilesForMessage], streaming: false },
+        { role: "assistant", content: "", streaming: true },
+      ]);
+    } else {
+      setMessages([
+        ...messages,
+        { role: "user", content: text, attachments: uploadedFilesForMessage },
+        { role: "assistant", content: "", streaming: true },
+      ]);
+    }
+
     setIsGenerating(true);
 
-    abortRef.current = streamChat(conversationId, text, {
-      onDelta: (delta) => {
-        setMessages((prev) => {
-          const copy = [...prev];
-          const last = copy[copy.length - 1];
-          copy[copy.length - 1] = { ...last, content: last.content + delta };
-          return copy;
-        });
+    abortRef.current = streamChat(
+      conversationId,
+      text,
+      {
+        onDelta: (delta) => {
+          setMessages((previous) => {
+            const copy = [...previous];
+            const last = copy[copy.length - 1];
+
+            if (last?.role === "assistant" && last.streaming) {
+              copy[copy.length - 1] = {
+                ...last,
+                content: last.content + delta,
+              };
+            }
+
+            return copy;
+          });
+        },
+
+        onDone: () => {
+          setIsGenerating(false);
+
+          setMessages((previous) => {
+            const copy = [...previous];
+            const last = copy[copy.length - 1];
+
+            if (last?.role === "assistant") {
+              copy[copy.length - 1] = {
+                ...last,
+                streaming: false,
+              };
+            }
+
+            return copy;
+          });
+
+          refreshMessages();
+
+          if (wasEmpty) onFirstMessage();
+        },
+
+        onError: (message) => {
+          setIsGenerating(false);
+          setError(message);
+          refreshMessages();
+        },
       },
-      onDone: () => {
-        setIsGenerating(false);
-        setMessages((prev) => {
-          const copy = [...prev];
-          copy[copy.length - 1] = { ...copy[copy.length - 1], streaming: false };
-          return copy;
-        });
-        if (wasEmpty) onFirstMessage();
-      },
-      onError: (err) => {
-        setIsGenerating(false);
-        setError(err);
-        setMessages((prev) => prev.slice(0, -1)); // retire la bulle assistant vide/incomplète
-      },
-    });
+      messageIdToEdit ?? undefined, uploadedFileIds
+    );
   }
 
   function handleStop() {
     abortRef.current?.abort();
     setIsGenerating(false);
-    setMessages((prev) => {
-      const copy = [...prev];
-      copy[copy.length - 1] = { ...copy[copy.length - 1], streaming: false };
+
+    setMessages((previous) => {
+      const copy = [...previous];
+      const last = copy[copy.length - 1];
+
+      if (last) {
+        copy[copy.length - 1] = {
+          ...last,
+          streaming: false,
+        };
+      }
+
       return copy;
     });
   }
@@ -91,46 +537,204 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
       <div className="messages" ref={scrollRef}>
         {messages.length === 0 && (
           <div className="empty-state">
-            <h2>Bonjour 👋</h2>
-            <p>Posez une question pour démarrer la conversation.</p>
+            <h2>Bonjour !</h2>
+            <p>Pose une question pour démarrer la conversation.</p>
           </div>
         )}
-        {messages.map((m, i) => (
-          <div key={i} className={`message-row ${m.role}`}>
-            <div className="message-bubble">
-              <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
-                {m.content || "…"}
-              </ReactMarkdown>
-              {m.streaming && <span className="cursor-blink">▍</span>}
+
+        {messages.map((message, index) => (
+          <div key={index} className={`message-row ${message.role}`}>
+            <div className="message-content">
+              <div className="message-bubble">
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm, remarkMath]}
+                  rehypePlugins={[rehypeKatex, rehypeHighlight]}
+                >
+                  {message.content || "…"}
+                </ReactMarkdown>
+                {message.attachments && message.attachments.length > 0 && (
+                  <div className="message-attachments">
+                    {message.attachments.map((attachment) => (
+                      <div className="message-attachment-chip" key={attachment.id}>
+                        <span aria-hidden="true">📎</span>
+                        <span>{attachment.original_name}</span>
+                        <span className="attachment-size">
+                          {(attachment.size_bytes / (1024 * 1024)).toFixed(2)} Mo
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {message.streaming && (
+                  <span className="cursor-blink" aria-hidden="true">{"\u2588"}</span>
+                )}
+              </div>
+
+              {message.role === "assistant" &&
+                message.content.trim() &&
+                !message.streaming && (
+                  <div className="message-actions">
+                    <button
+                      type="button"
+                      className="speak-btn"
+                      onClick={() => handleSpeak(index, message.content)}
+                      aria-pressed={speakingIndex === index}
+                      aria-label={
+                        speakingIndex === index
+                          ? "Arrêter la lecture vocale"
+                          : "Lire la réponse à voix haute"
+                      }
+                    >
+                      {speakingIndex === index ? "Arrêter la lecture" : "Lire à voix haute"}
+                    </button>
+                  </div>
+                )}
+
+              {message.role === "user" && message.id && !isGenerating && (
+                <div className="message-actions">
+                  <button
+                    type="button"
+                    className="speak-btn"
+                    onClick={() => handleEditMessage(message)}
+                    aria-label="Modifier ce message"
+                  >
+                    Modifier
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         ))}
-        {error && <div className="error-banner">{error}</div>}
+
+        {error && (
+          <div className="error-banner" role="alert">
+            {error}
+          </div>
+        )}
       </div>
 
+      {voiceError && (
+        <div className="voice-feedback voice-feedback-error" role="status">
+          {voiceError}
+        </div>
+      )}
+
+      {selectedFiles.length > 0 && (
+        <div className="pending-attachments" aria-label="Fichiers a envoyer">
+          {selectedFiles.map((file, index) => (
+            <div
+              className="pending-attachment"
+              key={`${file.name}-${file.lastModified}-${index}`}
+            >
+              <span className="pending-attachment-name">
+                📎 {file.name} ({(file.size / (1024 * 1024)).toFixed(2)} Mo)
+              </span>
+              <button
+                type="button"
+                onClick={() => handleRemoveSelectedFile(index)}
+                aria-label={`Retirer ${file.name}`}
+                title="Retirer ce fichier"
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {editingMessageId && (
+        <div className="editing-banner" role="status">
+          <span>Modification d'un message précédent</span>
+          <button
+            type="button"
+            className="editing-cancel"
+            onClick={handleCancelEdit}
+          >
+            Annuler
+          </button>
+        </div>
+      )}
+
       <div className="composer">
+        <input
+          ref={fileInputRef}
+          className="file-input-hidden"
+          type="file"
+          multiple
+          accept=".pdf,.docx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp"
+          onChange={handleFilesSelected}
+          aria-label="Selectionner des pieces jointes"
+        />
         <textarea
+          ref={textareaRef}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
+          onChange={(event) => setInput(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
               handleSend();
             }
           }}
-          placeholder="Écrivez à TERANGA…"
+          placeholder={editingMessageId ? "Modifie ton message puis clique sur Renvoyer…" : "Écris ou dicte ton message à TERANGA…"}
           rows={1}
+          aria-label="Message à envoyer à TERANGA"
         />
-        {isGenerating ? (
-          <button className="stop-btn" onClick={handleStop}>
-            ⏹ Arrêter
+
+        <div className="composer-actions">
+          <button
+            type="button"
+            className="attach-btn"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isGenerating}
+            aria-label="Joindre des fichiers"
+            title="Joindre un PDF, un document ou une image"
+          >
+            📎 Joindre
           </button>
-        ) : (
-          <button className="send-btn" onClick={handleSend} disabled={!input.trim()}>
-            Envoyer
+          <button
+            type="button"
+            className={`voice-btn ${isListening ? "is-active" : ""}`}
+            onClick={handleToggleListening}
+            disabled={isGenerating}
+            aria-pressed={isListening}
+            aria-label={
+              isListening ? "Arrêter la dictée" : "Dicter un message"
+            }
+            title={
+              isListening ? "Arrêter la dictée" : "Dicter un message"
+            }
+          >
+            {isListening ? "Arrêter" : "Dicter"}
           </button>
-        )}
+
+          {isGenerating ? (
+            <button
+              type="button"
+              className="stop-btn"
+              onClick={handleStop}
+            >
+              Arrêter
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="send-btn"
+              onClick={handleSend}
+              disabled={!input.trim() && selectedFiles.length === 0}
+            >
+              {editingMessageId ? "Renvoyer" : "Envoyer"}
+            </button>
+          )}
+        </div>
       </div>
+
+      <p className="voice-privacy-note">
+        La dictée nécessite l'autorisation du microphone. Selon le navigateur,
+        la reconnaissance vocale peut être traitée en ligne. Vérifie le texte
+        reconnu avant de l'envoyer.
+      </p>
     </div>
   );
 }
+
+
+

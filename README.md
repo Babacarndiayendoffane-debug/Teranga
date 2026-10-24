@@ -1,4 +1,4 @@
-﻿# TERANGA — AI Assistant Platform
+# TERANGA — AI Assistant Platform
 
 **Created and owned by Babacar Ndiaye**
 

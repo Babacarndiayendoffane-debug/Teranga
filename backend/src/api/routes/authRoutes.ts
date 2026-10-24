@@ -13,7 +13,7 @@ const registerSchema = z.object({
 authRoutes.post("/register", async (req, res) => {
   const parsed = registerSchema.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: "DonnÃ©es invalides.", details: parsed.error.flatten() });
+    return res.status(400).json({ error: "Données invalides.", details: parsed.error.flatten() });
   }
   try {
     const { token, user } = await register(parsed.data.email, parsed.data.password, parsed.data.displayName);
@@ -30,7 +30,7 @@ const loginSchema = z.object({ email: z.string().email(), password: z.string().m
 
 authRoutes.post("/login", async (req, res) => {
   const parsed = loginSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: "DonnÃ©es invalides." });
+  if (!parsed.success) return res.status(400).json({ error: "Données invalides." });
   try {
     const { token, user } = await login(parsed.data.email, parsed.data.password);
     setAuthCookie(res, token);

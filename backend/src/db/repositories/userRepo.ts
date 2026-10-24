@@ -1,4 +1,4 @@
-﻿import { nanoid } from "nanoid";
+import { nanoid } from "nanoid";
 import { db } from "../client.js";
 
 export type UserRole = "owner" | "user";

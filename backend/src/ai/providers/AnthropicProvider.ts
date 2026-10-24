@@ -18,6 +18,26 @@ export class AnthropicProvider implements AIProvider {
     this.apiKey = apiKey;
   }
 
+  async checkAvailability(signal: AbortSignal): Promise<void> {
+    const response = await fetch("https://api.anthropic.com/v1/models?limit=1", {
+      method: "GET",
+      headers: {
+        "x-api-key": this.apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      signal,
+    });
+
+    if (!response.ok) {
+      throw new Error(`Anthropic connectivity check failed with HTTP ${response.status}.`);
+    }
+
+    const payload = await response.json() as { data?: unknown[] };
+
+    if (!Array.isArray(payload.data)) {
+      throw new Error("Unexpected response from the Anthropic models API.");
+    }
+  }
   supportsVision(): boolean {
     return true;
   }
@@ -27,7 +47,35 @@ export class AnthropicProvider implements AIProvider {
       model: req.model,
       max_tokens: req.maxTokens ?? 2048,
       system: req.systemPrompt,
-      messages: req.messages.map((m) => ({ role: m.role, content: m.content })),
+      messages: req.messages.map((m) => ({
+        role: m.role,
+        content: m.attachments?.length
+          ? [
+              ...m.attachments.flatMap((attachment): any[] => {
+                if (attachment.text?.trim()) {
+                  return [{
+                    type: "text",
+                    text: `Contenu du fichier ${attachment.name}:\n${attachment.text}`,
+                  }];
+                }
+
+                if (attachment.data && attachment.mimeType.startsWith("image/")) {
+                  return [{
+                    type: "image",
+                    source: {
+                      type: "base64",
+                      media_type: attachment.mimeType,
+                      data: attachment.data,
+                    },
+                  }];
+                }
+
+                return [];
+              }),
+              { type: "text", text: m.content },
+            ]
+          : m.content,
+      })),
       stream: true,
     };
 
@@ -110,3 +158,5 @@ export class AnthropicProvider implements AIProvider {
     }
   }
 }
+
+

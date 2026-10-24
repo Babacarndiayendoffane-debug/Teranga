@@ -1,6 +1,14 @@
+export interface AIMessageAttachment {
+  name: string;
+  mimeType: string;
+  data?: string;
+  text?: string;
+}
+
 export interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
+  attachments?: AIMessageAttachment[];
 }
 
 export interface StreamChunk {
@@ -19,16 +27,9 @@ export interface CompletionRequest {
   signal?: AbortSignal;
 }
 
-/**
- * AIProvider — contrat que tout fournisseur de modèle doit respecter.
- * Le reste de l'application (orchestrateur, routes, services) ne dépend
- * QUE de cette interface, jamais d'un SDK ou d'une API concrète.
- * Ajouter un fournisseur (OpenAI, modèle local, etc.) = implémenter
- * cette interface, aucune autre modification requise ailleurs.
- */
 export interface AIProvider {
   readonly id: string;
   supportsVision(): boolean;
-  /** Génère une réponse complète en streaming, chunk par chunk. */
+  checkAvailability(signal: AbortSignal): Promise<void>;
   streamCompletion(req: CompletionRequest): AsyncGenerator<StreamChunk>;
 }

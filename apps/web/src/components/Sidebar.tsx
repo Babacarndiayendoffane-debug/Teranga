@@ -46,7 +46,7 @@ export function Sidebar({ activeId, onSelect, onNew, refreshKey }: Props) {
 
       <input
         className="search-input"
-        placeholder="Rechercherâ€¦"
+        placeholder="Rechercher…"
         value={search}
         onChange={(e) => setSearch(e.target.value)}
       />
@@ -80,8 +80,9 @@ export function Sidebar({ activeId, onSelect, onNew, refreshKey }: Props) {
 
       <div className="sidebar-footer">
         <span>{user?.displayName || user?.email}</span>
-        <button onClick={logout}>DÃ©connexion</button>
+        <button onClick={logout}>Déconnexion</button>
       </div>
     </aside>
   );
 }
+

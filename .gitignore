@@ -19,3 +19,6 @@ coverage/
 *.bak-*
 *.tmp.ts
 *.tmp.js
+
+# Fichiers envoyés aux conversations TERANGA
+backend/uploads/
