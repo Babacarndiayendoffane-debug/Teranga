@@ -9,12 +9,13 @@ export function AuthPage() {
   const [displayName, setDisplayName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const { login, register } = useAuth();
+  const { login, register, error: authError, clearError } = useAuth();
   const navigate = useNavigate();
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    clearError();
     setLoading(true);
     try {
       if (mode === "login") await login(email, password);
@@ -57,7 +58,7 @@ export function AuthPage() {
             required
             minLength={8}
           />
-          {error && <div className="error-banner">{error}</div>}
+          {(error || authError) && <div className="error-banner" role="alert">{error || authError}</div>}
           <button type="submit" disabled={loading}>
             {loading ? "…" : mode === "login" ? "Se connecter" : "Créer un compte"}
           </button>

@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Sidebar } from "../components/Sidebar";
-import { ChatWindow } from "../components/ChatWindow";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/AuthContext";
+
+const ChatWindow = lazy(() => import("../components/ChatWindow").then((module) => ({ default: module.ChatWindow })));
 
 export function ChatPage() {
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -105,11 +106,13 @@ export function ChatPage() {
               </div>
             )}
 
-            <ChatWindow
-              key={activeId}
-              conversationId={activeId}
-              onFirstMessage={() => setRefreshKey((key) => key + 1)}
-            />
+            <Suspense fallback={<div className="empty-state">Chargement du chat…</div>}>
+              <ChatWindow
+                key={activeId}
+                conversationId={activeId}
+                onFirstMessage={() => setRefreshKey((key) => key + 1)}
+              />
+            </Suspense>
           </>
         ) : loading ? (
           <div className="empty-state">Chargement…</div>

@@ -46,4 +46,13 @@ describe("authService", () => {
   it("rejette un token invalide", () => {
     expect(() => verifyToken("token.invalide.ici")).toThrow(AuthError);
   });
+
+  it("autorise un seul compte propriétaire via l'initialisation locale", async () => {
+    await register("first-owner@example.com", "password123", "First Owner");
+    await register("second-owner@example.com", "password123", "Second Owner");
+
+    expect(userRepo.promoteFirstOwner("first-owner@example.com").role).toBe("owner");
+    expect(() => userRepo.promoteFirstOwner("second-owner@example.com"))
+      .toThrow("Un compte propriétaire existe déjà.");
+  });
 });

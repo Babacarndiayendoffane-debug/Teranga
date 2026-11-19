@@ -1,25 +1,11 @@
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:4000/api";
 
-function getToken(): string | null {
-  return localStorage.getItem("teranga_token");
-}
-
-export function setToken(token: string) {
-  localStorage.setItem("teranga_token", token);
-}
-
-export function clearToken() {
-  localStorage.removeItem("teranga_token");
-}
-
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getToken();
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...options.headers,
     },
   });
@@ -97,20 +83,36 @@ export interface OwnerDashboard {
     };
   };
 }
+export interface AuthUser {
+  id: string;
+  email: string;
+  displayName: string;
+  role: "owner" | "user";
+}
+
+export interface UserMemory {
+  id: string;
+  kind: "user" | "semantic";
+  content: string;
+  source: string | null;
+  created_at: string;
+}
+
 export const api = {
   register: (email: string, password: string, displayName: string) =>
-    request<{ token: string; user: { id: string; email: string; displayName: string; role: "owner" | "user" } }>("/auth/register", {
+    request<{ user: AuthUser }>("/auth/register", {
       method: "POST",
       body: JSON.stringify({ email, password, displayName }),
     }),
 
   login: (email: string, password: string) =>
-    request<{ token: string; user: { id: string; email: string; displayName: string; role: "owner" | "user" } }>("/auth/login", {
+    request<{ user: AuthUser }>("/auth/login", {
       method: "POST",
       body: JSON.stringify({ email, password }),
     }),
 
   logout: () => request<void>("/auth/logout", { method: "POST" }),
+  getCurrentUser: () => request<{ user: AuthUser }>("/auth/me"),
 
   listConversations: (q?: string) =>
     request<{ conversations: Conversation[] }>(`/conversations${q ? `?q=${encodeURIComponent(q)}` : ""}`),
@@ -125,7 +127,6 @@ export const api = {
   deleteConversation: (id: string) => request<void>(`/conversations/${id}`, { method: "DELETE" }),
 
   uploadFiles: async (conversationId: string, files: File[]) => {
-    const token = getToken();
     const formData = new FormData();
 
     formData.append("conversationId", conversationId);
@@ -137,7 +138,6 @@ export const api = {
     const response = await fetch(`${API_BASE}/files`, {
       method: "POST",
       credentials: "include",
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
       body: formData,
     });
 
@@ -156,6 +156,24 @@ export const api = {
     request<void>(`/files/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
+  getMemories: () =>
+    request<{ enabled: boolean; memories: UserMemory[] }>("/memories"),
+
+  setMemoryEnabled: (enabled: boolean) =>
+    request<{ enabled: boolean }>("/memories/preferences", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
+
+  addMemory: (content: string) =>
+    request<{ memory: UserMemory }>("/memories", {
+      method: "POST",
+      body: JSON.stringify({ content }),
+    }),
+
+  deleteMemory: (id: string) =>
+    request<void>(`/memories/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
   getOwnerProfile: () =>
     request<{ owner: { id: string; displayName: string; email: string; role: "owner" } }>("/owner/me"),
 
@@ -178,7 +196,6 @@ export function streamChat(
   fileIds?: string[]
 ): AbortController {
   const controller = new AbortController();
-  const token = getToken();
 
   (async () => {
     try {
@@ -187,7 +204,6 @@ export function streamChat(
         credentials: "include",
         headers: {
           "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           conversationId,
@@ -230,4 +246,3 @@ export function streamChat(
 
   return controller;
 }
-

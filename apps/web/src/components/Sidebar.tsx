@@ -13,7 +13,7 @@ interface Props {
 export function Sidebar({ activeId, onSelect, onNew, refreshKey }: Props) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [search, setSearch] = useState("");
-  const { user, logout } = useAuth();
+  const { user, error: authError, logout } = useAuth();
 
   useEffect(() => {
     api.listConversations(search || undefined).then((r) => setConversations(r.conversations));
@@ -77,12 +77,15 @@ export function Sidebar({ activeId, onSelect, onNew, refreshKey }: Props) {
           Espace propriétaire
         </Link>
       )}
+      <Link to="/memory" className="owner-nav-link">
+        Mémoire personnelle
+      </Link>
 
       <div className="sidebar-footer">
+        {authError && <span role="alert">{authError}</span>}
         <span>{user?.displayName || user?.email}</span>
         <button onClick={logout}>Déconnexion</button>
       </div>
     </aside>
   );
 }
-

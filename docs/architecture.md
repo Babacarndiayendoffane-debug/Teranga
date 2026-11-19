@@ -5,17 +5,17 @@
 ```
 Utilisateur → Frontend React (SSE) → API Express → Orchestrateur simple
                                                     → AIProvider (interface)
-                                                    → AnthropicProvider (impl.)
-                                                    → API Anthropic (streaming)
+                                                    → Gemini / Anthropic adapters
+                                                    → API fournisseur (streaming)
                                      ← SSE          ← réponse chunk par chunk
 ```
 
 La V1 n'a pas d'orchestrateur multi-étapes (planner/tool selection) : c'est un
-pipeline direct message → contexte → modèle → réponse. C'est le choix du §21
+pipeline message → contexte conversationnel et mémoire consentie → retrieval documentaire
+→ modèle → réponse. C'est le choix du §21
 ("ne rends pas l'orchestrateur inutilement complexe dans la première version").
-Le point d'extension est `backend/src/api/routes/chatRoutes.ts` : c'est là
-qu'un vrai orchestrateur (décision d'utiliser un outil, RAG, etc.) s'insérera,
-avant l'appel à `provider.streamCompletion()`.
+le point d'extension est `backend/src/api/routes/chatRoutes.ts` : un orchestrateur
+d'outils pourra s'insérer avant l'appel à `provider.streamCompletion()`.
 
 ## Pourquoi ces choix techniques
 
@@ -55,9 +55,28 @@ Ajouter OpenAI, un modèle local (Ollama), ou un futur modèle Anthropic ne
 nécessite qu'une nouvelle classe dans `ai/providers/` + un enregistrement dans
 `ai/registry.ts`.
 
-## Ce qui n'est pas encore construit
+## Mémoire et connaissances actuellement implémentées
 
-Voir `docs/roadmap.md` pour le détail, mais en résumé : RAG documentaire, mémoire
-sémantique vectorielle, tool calling, recherche web, vision côté UI, agents
-spécialisés. Les tables DB nécessaires existent déjà (`files`, `document_chunks`,
-`memories`, `tool_calls`) pour ne pas devoir remigrer plus tard.
+- Upload de documents et extraction du texte dans `api/routes/filesRoutes.ts`.
+- Découpage en passages et classement lexical BM25-style dans `ai/`.
+- Recherche bornée aux documents de l'utilisateur et de sa conversation.
+- Mémoires saisies par l'utilisateur, désactivées par défaut, activables,
+  consultables et supprimables; elles ne sont ajoutées au contexte qu'après
+  consentement et avec un budget de caractères limité.
+- Les fichiers et mémoires sont isolés par utilisateur côté backend.
+
+## Limites fonctionnelles connues
+
+- Le retrieval n'utilise ni embeddings, ni base vectorielle, ni reranker.
+- Le système ne fait pas d'extraction automatique de mémoire et ne fournit pas
+  encore d'interface de consentement granulaire par catégorie.
+- La vision est fournie au backend par les adapters; la disponibilité dépend
+  des capacités du modèle configuré.
+- Il n'y a pas de tool calling générique, de recherche web ou d'agents
+  autonomes. La table `tool_calls` est préparatoire, pas la preuve d'une
+  fonctionnalité livrée.
+- SQLite et le stockage local des uploads demandent un seul backend avec un
+  volume durable; le déploiement multi-réplica exige une évolution validée des
+  couches de persistance.
+
+Voir `docs/roadmap.md` pour les prochaines étapes et les critères de passage.

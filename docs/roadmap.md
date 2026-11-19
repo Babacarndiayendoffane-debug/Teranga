@@ -1,53 +1,83 @@
 # Roadmap TERANGA
 
-Ordre recommandé pour la suite, par valeur/effort. Chaque étape suppose la
-précédente terminée et testée.
+Cette feuille de route distingue les capacités présentes dans le code des
+travaux qui restent à faire. Les choix actuels (React/Vite, Express, providers,
+SSE et SQLite en développement) sont conservés; les évolutions doivent rester
+progressives et couvertes par des tests.
 
-## 1. Stabilisation de la V1 (priorité immédiate)
-- [ ] `npm install` + `npm run test` réels, corriger toute erreur de compilation
-- [ ] Déployer un premier environnement (backend + build frontend) même basique
-- [ ] Ajouter un indicateur d'état de connexion (§6 : "indicateur d'état")
-- [ ] Gestion d'erreur réseau/reconnexion sur le frontend (perte de connexion pendant streaming)
+## Capacités déjà implémentées
 
-## 2. Upload de documents + extraction (§16)
-- Endpoint `POST /api/files` (multipart), validation taille/type, stockage disque
-- Extraction texte : `pdf-parse` (PDF), `mammoth` (DOCX), lecture directe (TXT/CSV)
-- Découpage en chunks (table `document_chunks` déjà prête)
-- Statut visible côté UI (uploaded → extracting → indexed → error)
+- Authentification par compte, session cookie HTTP-only, profil de session et
+  contrôle d'accès backend.
+- Initialisation locale du compte propriétaire, limitée à un seul propriétaire.
+- Conversations persistées, historique, recherche, édition, renommage et
+  suppression.
+- Streaming de texte avec adapters Gemini et Anthropic.
+- Upload/extraction de PDF, DOCX, TXT, Markdown, CSV et images supportées.
+- Retrieval lexical borné par utilisateur/conversation, avec citations
+  documentaires transmises au modèle.
+- Mémoire personnelle manuelle, désactivée par défaut, révocable, consultable
+  et supprimable; aucune extraction automatique.
+- Tableau de bord propriétaire, santé de base de données et fournisseurs.
+- Tests backend, tests ciblés d'authentification/routes et builds TypeScript.
 
-## 3. RAG V1 (§17)
-- Embeddings via l'API Anthropic ou un modèle d'embedding dédié
-- Recherche par similarité (V1 simple : cosinus en mémoire ou SQLite ; V2 : pgvector)
-- Injection des passages pertinents dans le contexte avant l'appel au modèle
-- Affichage des citations/sources dans l'UI
+## P0 — Préparation production
 
-## 4. Tool calling générique (§20)
-- Interface `Tool` (nom, description, schéma zod, `execute()`)
-- Premier outil réel : `calculator` (aucune dépendance externe, bon cas de test)
-- Deuxième outil : `web_search` (nécessite une clé API de recherche)
-- Orchestrateur mis à jour pour décider quand appeler un outil (function calling Anthropic)
+- Maintenir les dépendances corrigées et vérifier `npm audit`, `npm ls` et
+  `npm ci` sur environnement propre dans la CI.
+- Ajouter un pipeline CI bloquant sur tests, builds, audit et vérification du
+  lockfile.
+- Ajouter tests d'intégration pour toutes les routes, les permissions
+  inter-comptes, les flux SSE interrompus et les uploads invalides.
+- Définir hébergement, gestion des secrets, restauration SQLite, rétention des
+  fichiers, HTTPS, proxy et retour arrière.
+- Mesurer et réduire le bundle initial (éditeur Markdown/KaTeX notamment).
+- Réaliser tests de charge et vérifier les limites/coûts réels des fournisseurs.
 
-## 5. Mémoire utilisateur (§15)
-- UI de consultation/suppression des souvenirs (`memories` table déjà prête)
-- Extraction proactive de faits autorisés par l'utilisateur (opt-in explicite)
+**Critère de sortie :** déploiement de préproduction reproductible, sauvegarde
+restaurée avec succès, parcours critiques validés et aucune vulnérabilité
+connue non acceptée.
 
-## 6. Vision (§18)
-- Upload d'image dans le composer
-- Envoi en `content: [{type: "image", ...}, {type: "text", ...}]` à l'API Anthropic
-- Le provider actuel (`AnthropicProvider`) devra accepter des messages multi-blocs
+## P1 — Qualité du système documentaire et mémoire
 
-## 7. Agents spécialisés (§22)
-- Une fois les outils et le RAG stables, découper l'orchestrateur en agents
-  (Research, Coding, Document) avec permissions d'outils distinctes
+- Construire un jeu d'évaluation de questions/réponses documentaires en français
+  et dans les langues prioritaires.
+- Ajouter des citations visibles, vérifiables et liées aux fichiers/passages.
+- Évaluer le retrieval lexical sur des corpus réels avant de décider d'ajouter
+  embeddings ou reranking.
+- Si besoin démontré, tester une recherche hybride puis `pgvector` dans une
+  migration isolée, avec mesures de précision, latence et coûts.
+- Ajouter des contrôles de mémoire plus fins (catégories, modification,
+  export/suppression complète) avant toute extraction automatique.
+- Traiter explicitement les documents et mémoires comme données non fiables;
+  exiger le consentement avant tout traitement mémoire.
 
-## 8. Production (§40, phase 20)
-- PostgreSQL managé, migrations automatisées au déploiement
-- Observabilité (§25) : logs structurés, métriques de latence/tokens
-- Rate limiting par utilisateur (pas seulement par IP)
-- Desktop (Tauri autour du frontend web) et mobile (React Native, réutilisation
-  du client API `apps/web/src/lib/api.ts` en le déplaçant dans un package partagé)
+## P2 — Outils sûrs et progressivement autonomes
 
-## Ce qu'on évite délibérément pour l'instant
-- Multi-agents complexes avant que les outils de base soient fiables
-- Base vectorielle dédiée (Pinecone/Weaviate) avant que le RAG simple montre ses limites
-- WebSockets avant qu'un besoin bidirectionnel réel apparaisse
+- Définir un contrat `Tool` avec validation de schéma, permissions, délais,
+  limites d'exécution, journalisation et tests.
+- Commencer par une calculatrice déterministe.
+- Ajouter ensuite la recherche web avec sources, quotas et limites de durée.
+- Demander confirmation avant toute action externe ou irréversible.
+- N'envisager des agents spécialisés qu'après mesure de fiabilité des outils et
+  définition de permissions séparées.
+
+## P3 — Scalabilité et clients supplémentaires
+
+- Si plusieurs instances sont nécessaires, migrer progressivement SQLite vers
+  PostgreSQL à travers une couche de persistance testée.
+- Déplacer les fichiers vers un stockage objet privé avec rétention et
+  suppression vérifiables.
+- Introduire une file de tâches ou Redis uniquement si les mesures de charge le
+  justifient.
+- Envisager applications mobiles ou desktop après stabilisation de l'API
+  partagée et des sessions.
+
+## Garde-fous de conception
+
+- Pas de migration majeure groupée : changer une couche à la fois, garder un
+  lockfile reproductible, lancer les tests ciblés puis les suites complètes.
+- Ne pas ajouter de base vectorielle, de cache distribué ou de multi-agents sans
+  bénéfice mesuré.
+- « Autonomie » signifie outils bornés, permissions explicites, traçabilité et
+  confirmation humaine lorsque nécessaire; pas d'accès arbitraire au système.
