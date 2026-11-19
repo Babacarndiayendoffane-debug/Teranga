@@ -14,28 +14,16 @@ import { db } from "./db/client.js";
 import { checkProviderHealth } from "./ai/providerHealth.js";
 import { getProvider } from "./ai/registry.js";
 import { initProviders, listAvailableProviders } from "./ai/registry.js";
+import { validateServerConfig } from "./serverConfig.js";
 
 const app = express();
 const PORT = process.env.PORT || 4000;
-const isProduction = process.env.NODE_ENV === "production";
-const webOrigin = process.env.WEB_ORIGIN || "http://localhost:5173";
-
-if (isProduction) {
-  if (Buffer.byteLength(process.env.JWT_SECRET ?? "", "utf8") < 32) {
-    throw new Error("En production, JWT_SECRET doit contenir au moins 32 octets.");
-  }
-  if (new URL(webOrigin).protocol !== "https:") {
-    throw new Error("En production, WEB_ORIGIN doit utiliser HTTPS.");
-  }
-}
-
-if (process.env.TRUST_PROXY) {
-  const trustedProxyHops = Number(process.env.TRUST_PROXY);
-  if (!Number.isInteger(trustedProxyHops) || trustedProxyHops < 0) {
-    throw new Error("TRUST_PROXY doit être un nombre entier positif ou nul.");
-  }
-  app.set("trust proxy", trustedProxyHops);
-}
+initProviders();
+const { isProduction, webOrigin, trustedProxyHops } = validateServerConfig(
+  process.env,
+  listAvailableProviders(),
+);
+if (trustedProxyHops !== undefined) app.set("trust proxy", trustedProxyHops);
 
 app.disable("x-powered-by");
 app.use(helmet());
@@ -45,11 +33,6 @@ app.use(cookieParser());
 
 const limiter = rateLimit({ windowMs: 60_000, max: 60, standardHeaders: true, legacyHeaders: false });
 app.use("/api/", limiter);
-
-initProviders();
-if (isProduction && listAvailableProviders().length === 0) {
-  throw new Error("En production, configurez au moins un fournisseur IA.");
-}
 
 app.get("/api/health", (_req, res) => {
   try {

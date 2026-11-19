@@ -8,6 +8,8 @@
     "build": "tsc -p tsconfig.json && node scripts/copy-migrations.mjs",
     "start": "node dist/server.js",
     "migrate": "tsx src/db/migrate.ts",
+    "backup": "tsx scripts/backup.ts",
+    "restore": "tsx scripts/restore.ts",
     "owner:bootstrap": "tsx scripts/bootstrap-owner.ts",
     "test": "vitest run"
   },

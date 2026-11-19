@@ -15,8 +15,10 @@ for (const file of files) {
   if (applied.has(file)) continue;
   const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), "utf-8");
   console.log(`[migrate] Applying ${file}`);
-  db.exec(sql);
-  db.prepare("INSERT INTO _migrations (name) VALUES (?)").run(file);
+  db.transaction(() => {
+    db.exec(sql);
+    db.prepare("INSERT INTO _migrations (name) VALUES (?)").run(file);
+  })();
 }
 
 console.log("[migrate] Done. DB is up to date.");

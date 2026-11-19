@@ -128,23 +128,48 @@ launch:
 
 - Set `NODE_ENV=production`, `WEB_ORIGIN`, `VITE_API_URL`, `JWT_SECRET`, and at
   least one provider API key using the host's secret manager.
-- Use a random `JWT_SECRET` with at least 32 bytes. Set `TRUST_PROXY` to the
-  exact trusted proxy-hop count only after confirming the hosting topology.
+- Use a random `JWT_SECRET` with at least 32 bytes. Set `TRUST_PROXY` to an
+  explicit integer (including `0` when there is no proxy), based on the verified
+  hosting topology. Production startup rejects missing or invalid values.
 - Build the backend and web app separately; host the web app as a static SPA
   with history-route fallback and serve the backend over HTTPS.
 - Run migrations as a controlled release step and initialize the owner account
   once using the documented bootstrap command.
 - For a single backend instance, provision durable storage for both the SQLite
-  database and uploaded files, and test backup restoration. Local disk is not
-  shared across replicas; horizontal scaling requires shared object storage
-  and a database designed for concurrent multi-instance use.
+  database and uploaded files. Before a backup, pause writes by stopping the
+  backend, set `TERANGA_BACKUP_DIR` to a protected location outside the upload
+  directory, then run `npm run backup -w @teranga/backend`. Each backup contains
+  an SQLite-integrity-checked snapshot, the uploaded files, and a manifest.
+  Restore only into a new directory whose parent already exists: set
+  `TERANGA_RESTORE_BACKUP` to the backup and `TERANGA_RESTORE_DIR` to a
+  previously nonexistent destination, then run
+  `npm run restore -w @teranga/backend`. The procedure validates the manifest,
+  checks SQLite integrity, rejects symlinks and path overlap, stages the data,
+  and refuses to overwrite an existing destination. A restore is complete only
+  when the manifest exists and `.teranga-restore-incomplete` is absent. The
+  destination is created exclusively and marked incomplete before its data is
+  copied; the marker is removed only after the database and files have been
+  verified. On ordinary errors, cleanup removes only operation-owned directories
+  after checking their filesystem identity. If the process is interrupted or
+  cleanup cannot safely complete during data copying, the marker remains. A
+  directory without a manifest is also incomplete, even if interruption occurs
+  before the marker is created. Never use a destination unless the manifest
+  exists and the marker is absent. The procedure never deletes or replaces
+  pre-existing data. It does not replace the live database or uploads; switching
+  a deployment to restored data remains an explicit operator-controlled
+  operation. Restrict
+  access to backups because they contain user data; test restoring both the
+  database and uploads before relying on them. Local disk is not shared
+  across replicas; horizontal scaling requires shared object storage and a
+  database designed for concurrent multi-instance use.
 - Configure the reverse proxy's trusted IP behavior and ensure the proxy
   forwards HTTPS correctly before enabling secure cookies and IP-based limits.
 - Verify `/api/health` and `/api/health/ready`, run an authenticated smoke test,
   and monitor provider failures, latency, resource use, and AI costs.
 
-Production availability, restore procedures, load capacity, account recovery,
-and provider credentials have not been independently validated.
+The isolated automated backup-and-restore test passes, but a production restore
+drill, service availability, load capacity, account recovery, and provider
+credentials have not been independently validated.
 
 ## Security
 

@@ -4,17 +4,16 @@ import { nanoid } from "nanoid";
 import { PDFParse } from "pdf-parse";
 import mammoth from "mammoth";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { mkdir, readFile, unlink } from "node:fs/promises";
 import { requireAuth, type AuthedRequest } from "../../middleware/requireAuth.js";
 import { conversationRepo } from "../../db/repositories/conversationRepo.js";
 import { db } from "../../db/client.js";
+import { uploadsDirectory } from "../../paths.js";
 
 export const filesRoutes = Router();
 filesRoutes.use(requireAuth);
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const UPLOAD_DIR = path.resolve(__dirname, "../../../uploads");
+const UPLOAD_DIR = uploadsDirectory;
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_FILES = 5;
 const MAX_EXTRACTED_CHARS = 120_000;
