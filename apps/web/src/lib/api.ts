@@ -1,4 +1,10 @@
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:4000/api";
+const PUBLIC_CHAT_ERROR =
+  "TERANGA rencontre momentanément une difficulté pour générer une réponse. Réessaie dans quelques instants.";
+const PUBLIC_RETRIEVAL_NOTICES = {
+  info: "Aucun passage documentaire pertinent n'a été trouvé; aucun extrait RAG ne sera utilisé pour cette réponse.",
+  warning: "La recherche documentaire n'a pas pu être effectuée. Cette réponse peut ne pas tenir compte des documents disponibles.",
+} as const;
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -191,6 +197,7 @@ export function streamChat(
     onDelta: (text: string) => void;
     onDone: () => void;
     onError: (error: string) => void;
+    onNotice?: (notice: { level: "info" | "warning"; message: string }) => void;
   },
   editMessageId?: string,
   fileIds?: string[]
@@ -198,6 +205,13 @@ export function streamChat(
   const controller = new AbortController();
 
   (async () => {
+    let errorReported = false;
+    const reportPublicError = () => {
+      if (errorReported) return;
+      errorReported = true;
+      handlers.onError(PUBLIC_CHAT_ERROR);
+    };
+
     try {
       const res = await fetch(`${API_BASE}/chat`, {
         method: "POST",
@@ -215,8 +229,7 @@ export function streamChat(
       });
 
       if (!res.ok || !res.body) {
-        const body = await res.json().catch(() => ({ error: "Erreur serveur" }));
-        handlers.onError(body.error || `Erreur ${res.status}`);
+        reportPublicError();
         return;
       }
 
@@ -233,14 +246,30 @@ export function streamChat(
 
         for (const line of lines) {
           if (!line.startsWith("data:")) continue;
-          const evt = JSON.parse(line.slice(5).trim());
-          if (evt.type === "delta") handlers.onDelta(evt.text);
+          const evt = JSON.parse(line.slice(5).trim()) as {
+            type?: unknown;
+            text?: unknown;
+            level?: unknown;
+          };
+          if (evt.type === "delta" && typeof evt.text === "string") handlers.onDelta(evt.text);
           else if (evt.type === "done") handlers.onDone();
-          else if (evt.type === "error") handlers.onError(evt.error);
+          else if (evt.type === "error") reportPublicError();
+          else if (
+            evt.type === "notice" &&
+            (evt.level === "info" || evt.level === "warning") &&
+            Object.prototype.hasOwnProperty.call(PUBLIC_RETRIEVAL_NOTICES, evt.level)
+          ) {
+            handlers.onNotice?.({
+              level: evt.level,
+              message: PUBLIC_RETRIEVAL_NOTICES[evt.level],
+            });
+          }
         }
       }
-    } catch (err: any) {
-      if (err.name !== "AbortError") handlers.onError(err.message);
+    } catch (error) {
+      if (!(error instanceof Error && error.name === "AbortError")) {
+        reportPublicError();
+      }
     }
   })();
 

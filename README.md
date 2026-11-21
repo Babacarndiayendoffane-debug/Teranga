@@ -102,6 +102,118 @@ The backend tests include repository, AI retrieval, authentication, and selected
 HTTP route coverage. The project does not yet include a full browser end-to-end
 suite or automated load testing.
 
+## Reproducible RAG benchmark
+
+Run `npm run benchmark:rag -w @teranga/backend` to evaluate the current lexical
+retrieval against a versioned synthetic dataset. The benchmark uses an isolated
+in-memory SQLite database, reports JSON metrics by language and difficulty, and
+does not read application databases, uploads, conversations, or environment
+files. Its security checks cover user/conversation scoping, indexed status,
+deleted files, no-result behavior, and document text containing an instruction
+injection attempt.
+
+Each question records its type, short/medium/long form, expected documents and
+passages, difficulty, language(s), and validation status (`draft`,
+`linguistic_review_required`, or `validated`). `quality.allCases` is exploratory;
+use `quality.validatedOnly` for linguistically reviewed evidence. Do not treat
+unreviewed formulations as validated language coverage.
+
+`Precision@K` divides relevant results by fixed K, counting empty positions as
+non-relevant. `precisionOnReturnedResults` is micro-precision (total relevant
+passages divided by total passages actually returned); it is null when none are
+returned. `meanPrecisionOnReturnedResults` is macro-precision (the mean of
+per-question returned-result precision, excluding questions with no results).
+`relevantResultRate` and `falseResultRate` are the corresponding micro rates.
+Recall, MRR, NDCG, and document recall average answerable questions only;
+no-result correctness and false positives use no-answer questions only. NDCG
+uses binary relevance. Functional metrics and timing distributions are separate
+in the JSON report. Performance p50/p95 are calculated over individual
+retrieval calls, after warm-up, not over per-question averages.
+
+The dataset includes French, English, Wolof, Indonesian, Arabic, Spanish,
+Chinese, and a French-English mixed query. The 27 current questions are all
+`linguistic_review_required`; none has been validated by a native reviewer.
+Language counts are reported in the JSON output; multilingual questions appear
+in each applicable language group. The Wolof
+fixture is exact-phrase smoke coverage only. Arabic/Indonesian/Spanish examples
+are also too few to establish quality. The production tokenizer has no
+language-specific stemming or segmentation; it strips combining marks and
+groups contiguous Unicode letters and numbers of at least two characters, so
+unsegmented Chinese phrase retrieval is limited. The production stopword list
+is primarily French/English. The report probes Node's built-in `Intl.Segmenter`
+for Chinese as an unscored diagnostic only. This probe does not alter
+production ranking.
+Latency is measured on local in-memory SQLite and is not a production-load
+benchmark.
+
+From the repository root in Windows PowerShell:
+
+```powershell
+npm test -w @teranga/backend -- tests/backend/ragBenchmark.test.ts
+npm test -w @teranga/backend -- tests/backend/ragBenchmarkReview.test.ts
+npm test -w @teranga/backend -- tests/backend/chatRagRoutes.test.ts tests/backend/documentRetrieval.test.ts tests/backend/retrievalScoring.test.ts
+npm test -w @teranga/backend -- --testTimeout=15000
+npm run build -w @teranga/backend
+npm run benchmark:rag -w @teranga/backend
+```
+
+### Human linguistic review workflow
+
+The review tool exports one JSON bundle containing all benchmark questions,
+their language(s), source documents, expected passages and expected
+answer/information sought. `referenceTranslation` starts as `null`; no
+translation or question is automatically validated. The export's review fields
+are editable by a human reviewer:
+
+- `validationStatus`: `draft`, `linguistic_review_required`, `validated`, or
+  `rejected`.
+- `reviewerId`, `reviewedAt` (ISO 8601 with timezone), `referenceTranslation`,
+  and `reviewerComments`.
+- `checks`: grammar, naturalness, meaning fidelity, source consistency,
+  expected-answer relevance, actual synonym usage, and unintended ambiguity.
+  Leave `synonymsActuallyUsed` null except for synonym questions.
+
+Keep `id` unchanged. Source passages and expected information are context; the
+importer only persists the status, reviewer metadata, reference translation,
+comments, and checklist. `reviewHistory` is read-only.
+
+Only mark a question `validated` after a competent human has checked all
+applicable criteria. Every required check must be `true`; synonym questions
+also require `synonymsActuallyUsed: true`. Rejected reviews require a comment.
+The importer validates these requirements; it does not assess linguistic
+quality. Leave untouched rows blank so they are skipped on import.
+
+Run these commands from the repository root in Windows PowerShell. The export
+creates a new file and refuses to overwrite an existing one. Review the JSON in
+a text editor, then import that same file:
+
+```powershell
+npm run benchmark:rag:review -w @teranga/backend -- export .\rag-review-2026-11.json
+npm run benchmark:rag:review -w @teranga/backend -- import .\rag-review-2026-11.json
+```
+
+The import prints an audit report with added, replaced, unchanged, and skipped
+question IDs. Invalid input is rejected before the state is written. Existing
+reviews cannot be changed by a normal import; an intentional correction must
+be explicit:
+
+```powershell
+npm run benchmark:rag:review -w @teranga/backend -- import .\rag-review-correction.json --replace-existing
+```
+
+Imported human decisions are stored separately in
+`backend/scripts/rag-benchmark/review-state.json` and overlaid on the fixture
+dataset when the benchmark runs. The benchmark report separates `allCases`,
+`validatedOnly`, and `nonValidated` (draft, review-required, and rejected).
+Use `byLanguageEvidence` and `byDifficultyEvidence` to see these three groups
+alongside sample counts and warnings. A group under five questions is flagged
+as small; five is a descriptive heuristic, not a statistical guarantee. Groups
+with no validated questions explicitly report that they are not linguistic
+performance evidence. Per-question reports retain reviewer comments, checks,
+identity, timestamp, and any reference translation. When a review is explicitly
+replaced, the former decision is retained in the review-state history and the
+replacement report identifies the previous reviewer.
+
 ## Completed AI and knowledge features
 
 - Gemini and Anthropic provider adapters support streamed text; vision support

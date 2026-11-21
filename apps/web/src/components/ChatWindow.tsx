@@ -56,6 +56,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
   const [input, setInput] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ragNotice, setRagNotice] = useState<{ level: "info" | "warning"; message: string } | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [speakingIndex, setSpeakingIndex] = useState<number | null>(null);
@@ -73,6 +74,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
   useEffect(() => {
     setMessages([]);
     setError(null);
+    setRagNotice(null);
     setVoiceError(null);
     setInput("");
     setEditingMessageId(null);
@@ -328,6 +330,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
 
     cancelSpeech();
     setError(null);
+    setRagNotice(null);
     setVoiceError(null);
     setEditingMessageId(message.id);
     setInput(message.content);
@@ -441,6 +444,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
     setInput("");
     setEditingMessageId(null);
     setError(null);
+    setRagNotice(null);
     setVoiceError(null);
 
     if (messageIdToEdit) {
@@ -507,6 +511,10 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
           setIsGenerating(false);
           setError(message);
           refreshMessages();
+        },
+
+        onNotice: (notice) => {
+          setRagNotice(notice);
         },
       },
       messageIdToEdit ?? undefined, uploadedFileIds
@@ -609,6 +617,14 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
         {error && (
           <div className="error-banner" role="alert">
             {error}
+          </div>
+        )}
+        {ragNotice && (
+          <div
+            className={ragNotice.level === "warning" ? "error-banner" : "voice-feedback"}
+            role={ragNotice.level === "warning" ? "alert" : "status"}
+          >
+            {ragNotice.message}
           </div>
         )}
       </div>
@@ -735,6 +751,4 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
     </div>
   );
 }
-
-
 

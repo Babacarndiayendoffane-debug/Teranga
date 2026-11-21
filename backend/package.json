@@ -10,6 +10,8 @@
     "migrate": "tsx src/db/migrate.ts",
     "backup": "tsx scripts/backup.ts",
     "restore": "tsx scripts/restore.ts",
+    "benchmark:rag": "tsx scripts/rag-benchmark/run.ts",
+    "benchmark:rag:review": "tsx scripts/rag-benchmark/review.ts",
     "owner:bootstrap": "tsx scripts/bootstrap-owner.ts",
     "test": "vitest run"
   },

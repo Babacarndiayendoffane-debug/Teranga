@@ -11,11 +11,63 @@ import { fileURLToPath } from "node:url";
 import type { AIMessageAttachment } from "../../ai/AIProvider.js";
 import { retrieveDocumentChunks } from "../../ai/documentRetrieval.js";
 import { memoryRepo } from "../../db/repositories/memoryRepo.js";
+import { randomUUID } from "node:crypto";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UPLOAD_DIR = path.resolve(__dirname, "../../../uploads");
 
 export const chatRoutes = Router();
 chatRoutes.use(requireAuth);
+
+type ChatErrorCategory =
+  | "request"
+  | "persistence"
+  | "retrieval"
+  | "provider"
+  | "sse_write"
+  | "sse_end"
+  | "client_disconnect";
+
+const PUBLIC_CHAT_ERROR =
+  "TERANGA rencontre momentanément une difficulté pour générer une réponse. Réessaie dans quelques instants.";
+
+function logChatError(
+  category: ChatErrorCategory,
+  provider?: string,
+  error?: unknown,
+): string {
+  const correlationId = randomUUID();
+  const errorType = category === "client_disconnect"
+    ? "ClientDisconnect"
+    : error instanceof TypeError
+      ? "TypeError"
+      : error instanceof RangeError
+        ? "RangeError"
+        : error instanceof Error
+          ? "Error"
+          : "NonErrorThrow";
+  const safeProvider = provider === "gemini" || provider === "anthropic"
+    ? provider
+    : undefined;
+  const diagnostics: Record<ChatErrorCategory, string> = {
+    request: "Chat request processing failed.",
+    persistence: "Chat persistence operation failed.",
+    retrieval: "Document retrieval failed.",
+    provider: "AI provider stream failed.",
+    sse_write: "SSE response write failed.",
+    sse_end: "SSE response finalization failed.",
+    client_disconnect: "Client disconnected during streaming.",
+  };
+
+  console.error(JSON.stringify({
+    timestamp: new Date().toISOString(),
+    correlationId,
+    category,
+    diagnostic: diagnostics[category],
+    ...(safeProvider ? { provider: safeProvider } : {}),
+    errorType,
+  }));
+  return correlationId;
+}
 
 const chatSchema = z.object({
   conversationId: z.string(),
@@ -93,13 +145,18 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
       }
     }
   } catch (err: any) {
-    console.error("[chat/load]", err);
-    return res.status(500).json({ error: "Erreur serveur lors du chargement de la conversation." });
+    const correlationId = logChatError("request", undefined, err);
+    return res.status(500).json({
+      error: "Erreur serveur lors du chargement de la conversation.",
+      correlationId,
+    });
   }
 
   // --- Phase 2 : persistance du message utilisateur + construction du contexte ---
   let contextMessages: ReturnType<typeof buildContext>;
   let messageIdForAttachments: string | null = editMessageId ?? null;
+  let retrievalStatus: "not_run" | "results" | "no_results" | "unavailable" = "not_run";
+  let retrievalErrorCorrelationId: string | null = null;
   try {
     if (editMessageId) {
       const updated = conversationRepo.replaceUserMessageAndDeleteFollowing(
@@ -191,8 +248,10 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
           message,
           { topK: 6, maxContextChars: 16000, maxCandidates: 1000 },
         );
+        retrievalStatus = retrievedChunks.length > 0 ? "results" : "no_results";
       } catch (retrievalError) {
-        console.error("[rag/retrieval]", retrievalError);
+        retrievalErrorCorrelationId = logChatError("retrieval", undefined, retrievalError);
+        retrievalStatus = "unavailable";
       }
 
       if (retrievedChunks.length > 0) {
@@ -234,8 +293,11 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
       conversationRepo.rename(conversationId, req.userId!, message.slice(0, 60));
     }
   } catch (err: any) {
-    console.error("[chat/persist-user-message]", err);
-    return res.status(500).json({ error: "Erreur lors de l'enregistrement du message (base de données)." });
+    const correlationId = logChatError("persistence", undefined, err);
+    return res.status(500).json({
+      error: "Erreur lors de l'enregistrement du message.",
+      correlationId,
+    });
   }
 
   // --- Phase 3 : streaming SSE réel ---
@@ -248,8 +310,8 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
     if (!res.writableEnded && res.writable) {
       try {
         res.write(data);
-      } catch (err) {
-        console.error("[chat/write]", err);
+      } catch (error) {
+        logChatError("sse_write", undefined, error);
       }
     }
   };
@@ -257,16 +319,39 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
     if (!res.writableEnded) {
       try {
         res.end();
-      } catch (err) {
-        console.error("[chat/end]", err);
+      } catch (error) {
+        logChatError("sse_end", undefined, error);
       }
     }
   };
 
+  if (retrievalStatus === "no_results") {
+    safeWrite(`data: ${JSON.stringify({
+      type: "notice",
+      level: "info",
+      message: "Aucun passage documentaire pertinent n'a été trouvé; aucun extrait RAG ne sera utilisé pour cette réponse.",
+    })}\n\n`);
+  } else if (retrievalStatus === "unavailable") {
+    safeWrite(`data: ${JSON.stringify({
+      type: "notice",
+      level: "warning",
+      message: "La recherche documentaire n'a pas pu être effectuée. Cette réponse peut ne pas tenir compte des documents disponibles.",
+      correlationId: retrievalErrorCorrelationId,
+    })}\n\n`);
+  }
+
   const controller = new AbortController();
-  const onClientAbort = () => controller.abort();
+  let activeProviderId: string | undefined;
+  let disconnectLogged = false;
+  const reportClientDisconnect = () => {
+    if (disconnectLogged) return;
+    disconnectLogged = true;
+    controller.abort();
+    logChatError("client_disconnect", activeProviderId);
+  };
+  const onClientAbort = reportClientDisconnect;
   const onResponseClose = () => {
-    if (!res.writableEnded) controller.abort();
+    if (!res.writableEnded) reportClientDisconnect();
   };
 
   req.on("aborted", onClientAbort);
@@ -275,6 +360,7 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
   let fullText = "";
   try {
     const provider = getProvider(modelConfig.provider);
+    activeProviderId = provider.id;
     const stream = provider.streamCompletion({
       model: modelConfig.model_name,
       systemPrompt: [
@@ -283,6 +369,12 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
           ? `CONSIGNES DE CETTE CONVERSATION :\n${conversation.system_prompt}`
           : "",
         memoryContext,
+        retrievalStatus === "no_results"
+          ? "RECHERCHE DOCUMENTAIRE : la recherche a réussi mais n'a trouvé aucun passage pertinent. Aucun extrait RAG n'a été fourni. N'affirme pas avoir consulté, trouvé ou cité un document à partir du retrieval; si la question exige les documents indexés, explique qu'aucun passage pertinent n'a été retrouvé."
+          : "",
+        retrievalStatus === "unavailable"
+          ? "RECHERCHE DOCUMENTAIRE INDISPONIBLE : une erreur technique a empêché le retrieval et aucun extrait RAG n'a été fourni. N'affirme pas avoir consulté, trouvé ou cité des documents via le retrieval. Réponds uniquement à partir de la conversation, des pièces jointes directement fournies et des connaissances générales, et précise que le retrieval a échoué si la réponse dépend des documents indexés."
+          : "",
         contextMessages.some((entry) =>
           entry.attachments?.some((attachment) => attachment.name === "Extraits documentaires TERANGA")
         )
@@ -309,17 +401,40 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
               ).run(req.userId, conversationId, modelConfig.model_name, chunk.usage.inputTokens, chunk.usage.outputTokens);
             }
           } catch (err) {
-            console.error("[chat/persist-assistant-message]", err);
+            logChatError("persistence", provider.id, err);
           }
         }
         safeWrite(`data: ${JSON.stringify({ type: "done", finishReason: chunk.finishReason })}\n\n`);
       } else if (chunk.type === "error") {
-        safeWrite(`data: ${JSON.stringify({ type: "error", error: chunk.error })}\n\n`);
+        const correlationId = logChatError(
+          "provider",
+          provider.id,
+          new Error("Provider stream returned an error."),
+        );
+        safeWrite(`data: ${JSON.stringify({
+          type: "error",
+          error: PUBLIC_CHAT_ERROR,
+          category: "provider",
+          correlationId,
+        })}\n\n`);
+        break;
       }
     }
-  } catch (err: any) {
-    console.error("[chat/stream]", err.message);
-    safeWrite(`data: ${JSON.stringify({ type: "error", error: "Erreur inattendue pendant la génération." })}\n\n`);
+  } catch (error) {
+    if (
+      controller.signal.aborted ||
+      (error && typeof error === "object" && "name" in error && error.name === "AbortError")
+    ) {
+      if (!disconnectLogged) reportClientDisconnect();
+    } else {
+      const correlationId = logChatError("provider", activeProviderId, error);
+      safeWrite(`data: ${JSON.stringify({
+        type: "error",
+        error: PUBLIC_CHAT_ERROR,
+        category: "provider",
+        correlationId,
+      })}\n\n`);
+    }
   } finally {
     req.off("aborted", onClientAbort);
     res.off("close", onResponseClose);
