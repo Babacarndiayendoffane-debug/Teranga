@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireAuth, type AuthedRequest } from "../../middleware/requireAuth.js";
 import { conversationRepo } from "../../db/repositories/conversationRepo.js";
 import { db } from "../../db/client.js";
+import { provenanceRepo } from "../../db/repositories/provenanceRepo.js";
 
 export const conversationRoutes = Router();
 conversationRoutes.use(requireAuth);
@@ -29,6 +30,9 @@ conversationRoutes.get("/:id/messages", (req: AuthedRequest, res) => {
        WHERE message_id = ? AND user_id = ?
        ORDER BY created_at ASC`
     ).all(message.id, req.userId),
+    ...(message.role === "assistant"
+      ? { citations: provenanceRepo.getPublicCitations(db, message.id) }
+      : {}),
   }));
 
   res.json({ messages });

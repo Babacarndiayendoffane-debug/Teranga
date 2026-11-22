@@ -9,8 +9,9 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AIMessageAttachment } from "../../ai/AIProvider.js";
-import { retrieveDocumentChunks } from "../../ai/documentRetrieval.js";
+import { retrieveDocumentChunksDetailed } from "../../ai/documentRetrieval.js";
 import { memoryRepo } from "../../db/repositories/memoryRepo.js";
+import { provenanceRepo, type PublicCitation } from "../../db/repositories/provenanceRepo.js";
 import { randomUUID } from "node:crypto";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UPLOAD_DIR = path.resolve(__dirname, "../../../uploads");
@@ -157,6 +158,7 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
   let messageIdForAttachments: string | null = editMessageId ?? null;
   let retrievalStatus: "not_run" | "results" | "no_results" | "unavailable" = "not_run";
   let retrievalErrorCorrelationId: string | null = null;
+  let retrievalRunId: string | null = null;
   try {
     if (editMessageId) {
       const updated = conversationRepo.replaceUserMessageAndDeleteFollowing(
@@ -239,19 +241,65 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
 
       // Retrieval searches every indexed text document in this user's conversation,
       // not just the files attached to the current message.
-      let retrievedChunks: ReturnType<typeof retrieveDocumentChunks> = [];
+      let retrievedChunks: Array<{
+        id: string;
+        fileId: string;
+        chunkIndex: number;
+        originalName: string;
+        content: string;
+        score: number;
+      }> = [];
       try {
-        retrievedChunks = retrieveDocumentChunks(
+        const detailed = retrieveDocumentChunksDetailed(
           db,
           req.userId!,
           conversationId,
           message,
           { topK: 6, maxContextChars: 16000, maxCandidates: 1000 },
         );
-        retrievalStatus = retrievedChunks.length > 0 ? "results" : "no_results";
+        retrievedChunks = detailed.transmitted;
+        retrievalStatus = detailed.status === "results" ? "results" : "no_results";
+        retrievalRunId = provenanceRepo.startRetrievalRun(db, {
+          userMessageId: messageIdForAttachments,
+          conversationId,
+          query: message,
+          topK: 6,
+        });
+
+        const selectedIds = new Set(detailed.selected.map((chunk) => chunk.id));
+        const transmittedIds = new Set(detailed.transmitted.map((chunk) => chunk.id));
+        const selectedRank = new Map(
+          detailed.selected.map((chunk, index) => [chunk.id, index + 1]),
+        );
+        provenanceRepo.recordCandidates(
+          db,
+          retrievalRunId,
+          detailed.examined.map((chunk) => ({
+            chunk,
+            examined: true,
+            selected: selectedIds.has(chunk.id),
+            transmitted: transmittedIds.has(chunk.id),
+            selectionReason: transmittedIds.has(chunk.id)
+              ? "character_budget"
+              : selectedIds.has(chunk.id)
+                ? "top_k"
+                : "no_selection",
+            transmittedExcerpt: detailed.transmitted.find((item) => item.id === chunk.id)?.content ?? null,
+            rank: selectedRank.get(chunk.id) ?? null,
+            bm25Score: chunk.score,
+          })),
+        );
+        provenanceRepo.completeRetrievalRun(
+          db,
+          retrievalRunId,
+          detailed.status === "results" ? "success" : "no_results",
+        );
       } catch (retrievalError) {
         retrievalErrorCorrelationId = logChatError("retrieval", undefined, retrievalError);
         retrievalStatus = "unavailable";
+        if (retrievalRunId) {
+          provenanceRepo.completeRetrievalRun(db, retrievalRunId, "unavailable");
+        }
       }
 
       if (retrievedChunks.length > 0) {
@@ -393,12 +441,28 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
         // Persiste même une réponse partielle (cas annulation en cours de génération)
         if (fullText.trim().length > 0) {
           try {
-            conversationRepo.addMessage(conversationId, "assistant", fullText);
-            if (chunk.usage) {
-              db.prepare(
-                `INSERT INTO usage (id, user_id, conversation_id, model_name, tokens_input, tokens_output)
-                 VALUES (lower(hex(randomblob(8))), ?, ?, ?, ?, ?)`
-              ).run(req.userId, conversationId, modelConfig.model_name, chunk.usage.inputTokens, chunk.usage.outputTokens);
+            let publicCitations: PublicCitation[] = [];
+            db.transaction(() => {
+              const assistantMessage = conversationRepo.addMessage(conversationId, "assistant", fullText);
+              if (retrievalRunId) {
+                publicCitations = provenanceRepo.linkAssistantResponse(
+                  db,
+                  assistantMessage.id,
+                  retrievalRunId,
+                );
+              }
+              if (chunk.usage) {
+                db.prepare(
+                  `INSERT INTO usage (id, user_id, conversation_id, model_name, tokens_input, tokens_output)
+                   VALUES (lower(hex(randomblob(8))), ?, ?, ?, ?, ?)`
+                ).run(req.userId, conversationId, modelConfig.model_name, chunk.usage.inputTokens, chunk.usage.outputTokens);
+              }
+            })();
+            if (publicCitations.length > 0) {
+              safeWrite(`data: ${JSON.stringify({
+                type: "citations",
+                citations: publicCitations,
+              })}\n\n`);
             }
           } catch (err) {
             logChatError("persistence", provider.id, err);

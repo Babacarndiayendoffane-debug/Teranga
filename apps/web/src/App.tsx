@@ -5,6 +5,7 @@ const AuthPage = lazy(() => import("./pages/AuthPage").then((module) => ({ defau
 const ChatPage = lazy(() => import("./pages/ChatPage").then((module) => ({ default: module.ChatPage })));
 const OwnerPage = lazy(() => import("./pages/OwnerPage").then((module) => ({ default: module.OwnerPage })));
 const MemoryPage = lazy(() => import("./pages/MemoryPage").then((module) => ({ default: module.MemoryPage })));
+const DocumentsPage = lazy(() => import("./pages/DocumentsPage").then((module) => ({ default: module.default })));
 
 function Protected({ children }: { children: React.ReactNode }) {
   const { user, isLoading, error } = useAuth();
@@ -50,6 +51,14 @@ export default function App() {
               element={
                 <Protected>
                   <MemoryPage />
+                </Protected>
+              }
+            />
+            <Route
+              path="/documents"
+              element={
+                <Protected>
+                  <DocumentsPage />
                 </Protected>
               }
             />

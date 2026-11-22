@@ -6,12 +6,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 const mocks = vi.hoisted(() => ({
   retrieveDocumentChunks: vi.fn(),
+  retrieveDocumentChunksDetailed: vi.fn(),
   streamCompletion: vi.fn(),
   getProvider: vi.fn(),
 }));
 
 vi.mock("../../backend/src/ai/documentRetrieval.js", () => ({
   retrieveDocumentChunks: mocks.retrieveDocumentChunks,
+  retrieveDocumentChunksDetailed: mocks.retrieveDocumentChunksDetailed,
 }));
 
 vi.mock("../../backend/src/ai/registry.js", () => ({
@@ -24,6 +26,8 @@ import type { CompletionRequest } from "../../backend/src/ai/AIProvider.js";
 import { conversationRepo } from "../../backend/src/db/repositories/conversationRepo.js";
 import { userRepo } from "../../backend/src/db/repositories/userRepo.js";
 import { nanoid } from "nanoid";
+import { db } from "../../backend/src/db/client.js";
+import { provenanceRepo } from "../../backend/src/db/repositories/provenanceRepo.js";
 
 const app = express();
 app.use(express.json());
@@ -67,6 +71,24 @@ beforeEach(() => {
   capturedRequests = [];
 
   mocks.retrieveDocumentChunks.mockReset();
+  mocks.retrieveDocumentChunksDetailed.mockReset();
+  mocks.retrieveDocumentChunksDetailed.mockImplementation(
+    (database, userId, conversationId, query, options) => {
+      const transmitted = mocks.retrieveDocumentChunks(
+        database,
+        userId,
+        conversationId,
+        query,
+        options,
+      );
+      return {
+        status: transmitted.length > 0 ? "results" : "no_results",
+        examined: transmitted,
+        selected: transmitted,
+        transmitted,
+      };
+    },
+  );
   mocks.streamCompletion.mockReset();
   mocks.getProvider.mockReset();
   mocks.getProvider.mockReturnValue({
@@ -109,6 +131,90 @@ function parseEvents(body: string): Array<Record<string, string>> {
 }
 
 describe("chat RAG route", () => {
+  it("persists and emits backend citations only for transmitted provenance candidates", async () => {
+    const suffix = nanoid();
+    const fileId = `prov-file-${suffix}`;
+    const chunkId = `prov-chunk-${suffix}`;
+    db.prepare(
+      `INSERT INTO files
+       (id, user_id, conversation_id, original_name, stored_name, mime_type, size_bytes, status)
+       VALUES (?, ?, ?, ?, ?, 'text/plain', ?, 'indexed')`
+    ).run(
+      fileId,
+      userId,
+      conversationId,
+      "citation-source.txt",
+      `${fileId}.txt`,
+      31,
+    );
+    db.prepare(
+      `INSERT INTO document_chunks (id, file_id, chunk_index, content)
+       VALUES (?, ?, 0, ?)`
+    ).run(chunkId, fileId, "La sauvegarde est quotidienne.");
+    const provenance = provenanceRepo.registerImportedDocument(db, {
+      fileId,
+      ownerUserId: userId,
+      conversationId,
+      extractedText: "La sauvegarde est quotidienne.",
+      mimeType: "text/plain",
+      sizeBytes: 31,
+      chunks: [{
+        id: chunkId,
+        index: 0,
+        content: "La sauvegarde est quotidienne.",
+      }],
+    });
+    const chunk = {
+      id: chunkId,
+      fileId,
+      chunkIndex: 0,
+      originalName: "citation-source.txt",
+      content: "La sauvegarde est quotidienne.",
+      score: 1.75,
+    };
+    mocks.retrieveDocumentChunksDetailed.mockReturnValue({
+      status: "results",
+      examined: [chunk],
+      selected: [chunk],
+      transmitted: [chunk],
+    });
+
+    const { body } = await postChat();
+    const events = parseEvents(body);
+    const citationEvent = events.find((event) => event.type === "citations");
+    expect(citationEvent).toBeDefined();
+    const citations = (citationEvent as unknown as {
+      citations: Array<Record<string, unknown>>;
+    }).citations;
+    expect(citations).toHaveLength(1);
+    expect(citations[0]).toMatchObject({
+      documentId: provenance.documentId,
+      documentVersion: 1,
+      title: "citation-source.txt",
+      passageIndex: 0,
+      trustStatus: "unverified",
+    });
+    const attachment = capturedRequests[0].messages
+      .flatMap((message) => message.attachments ?? [])
+      .find((item) => item.name === "Extraits documentaires TERANGA");
+    expect(attachment?.text).toContain("La sauvegarde est quotidienne.");
+    const run = db.prepare(
+      `SELECT id FROM response_retrieval_runs
+       WHERE conversation_id = ?
+       ORDER BY started_at DESC, rowid DESC LIMIT 1`
+    ).get(conversationId) as { id: string };
+    const snapshot = db.prepare(
+      `SELECT excerpt_snapshot, transmitted
+       FROM retrieval_candidates
+       WHERE retrieval_run_id = ?`
+    ).get(run.id) as { excerpt_snapshot: string | null; transmitted: number };
+    expect(snapshot).toEqual({
+      excerpt_snapshot: "La sauvegarde est quotidienne.",
+      transmitted: 1,
+    });
+    expect(attachment?.text).toContain(snapshot.excerpt_snapshot);
+  });
+
   it("passes retrieved passages with their source labels to the model", async () => {
     mocks.retrieveDocumentChunks.mockReturnValue([{
       id: "chunk-1",

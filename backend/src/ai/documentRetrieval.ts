@@ -9,14 +9,29 @@ export interface DocumentRetrievalOptions {
   maxCandidates?: number;
 }
 
-/** Retrieves only text chunks belonging to this user's current conversation. */
-export function retrieveDocumentChunks(
+export interface RetrievedChunkCandidate {
+  id: string;
+  fileId: string;
+  chunkIndex: number;
+  originalName: string;
+  content: string;
+  score: number;
+}
+
+export interface DetailedDocumentRetrievalResult {
+  status: "results" | "no_results";
+  examined: RetrievedChunkCandidate[];
+  selected: RetrievedChunkCandidate[];
+  transmitted: RetrievedChunkCandidate[];
+}
+
+export function retrieveDocumentChunksDetailed(
   database: Database.Database,
   userId: string,
   conversationId: string,
   query: string,
   options: DocumentRetrievalOptions = {},
-): RankedDocumentChunk[] {
+): DetailedDocumentRetrievalResult {
   const topK = Math.max(1, Math.min(12, Math.floor(options.topK ?? 6)));
   const maxContextChars = Math.max(1000, Math.min(40000, Math.floor(options.maxContextChars ?? 16000)));
   const maxCandidates = Math.max(1, Math.min(MAX_CANDIDATE_CHUNKS, Math.floor(options.maxCandidates ?? MAX_CANDIDATE_CHUNKS)));
@@ -32,6 +47,7 @@ export function retrieveDocumentChunks(
      WHERE f.user_id = ?
        AND f.conversation_id = ?
        AND f.status = 'indexed'
+              AND f.lifecycle_status = 'active'
        AND f.mime_type NOT LIKE 'image/%'
        AND length(trim(dc.content)) > 0
      ORDER BY f.created_at DESC, dc.chunk_index ASC
@@ -52,6 +68,7 @@ export function retrieveDocumentChunks(
 
   const ranked = rankDocumentChunks(query, uniqueCandidates, topK);
   const selected: RankedDocumentChunk[] = [];
+  const selectedIds = new Set<string>();
   let remainingChars = maxContextChars;
 
   for (const chunk of ranked) {
@@ -69,8 +86,50 @@ export function retrieveDocumentChunks(
       : fullContent;
     if (!content) continue;
     selected.push({ ...chunk, content });
+    selectedIds.add(chunk.id);
     remainingChars -= content.length;
   }
 
-  return selected;
+  const examined: RetrievedChunkCandidate[] = uniqueCandidates.map((chunk) => ({
+    id: chunk.id,
+    fileId: chunk.fileId,
+    chunkIndex: chunk.chunkIndex,
+    originalName: chunk.originalName,
+    content: chunk.content,
+    score: ranked.find((item) => item.id === chunk.id)?.score ?? 0,
+  }));
+
+  return {
+    status: selected.length > 0 ? "results" : "no_results",
+    examined,
+    selected: ranked
+      .filter((chunk) => selectedIds.has(chunk.id))
+      .map((chunk) => ({
+        id: chunk.id,
+        fileId: chunk.fileId,
+        chunkIndex: chunk.chunkIndex,
+        originalName: chunk.originalName,
+        content: selected.find((item) => item.id === chunk.id)?.content ?? chunk.content,
+        score: chunk.score,
+      })),
+    transmitted: selected.map((chunk) => ({
+      id: chunk.id,
+      fileId: chunk.fileId,
+      chunkIndex: chunk.chunkIndex,
+      originalName: chunk.originalName,
+      content: chunk.content,
+      score: chunk.score,
+    })),
+  };
+}
+
+/** Retrieves only text chunks belonging to this user's current conversation. */
+export function retrieveDocumentChunks(
+  database: Database.Database,
+  userId: string,
+  conversationId: string,
+  query: string,
+  options: DocumentRetrievalOptions = {},
+): RankedDocumentChunk[] {
+  return retrieveDocumentChunksDetailed(database, userId, conversationId, query, options).transmitted;
 }

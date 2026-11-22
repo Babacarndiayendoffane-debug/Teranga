@@ -727,6 +727,159 @@ input:focus, textarea:focus { border-color: var(--accent-baobab); }
   font-size: 0.78rem;
 }
 
+.message-citations {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 0.82rem;
+}
+
+.citation-chip {
+  display: inline-flex;
+  border: 1px solid var(--border-color, #454545);
+  border-radius: 999px;
+  padding: 5px 9px;
+  overflow-wrap: anywhere;
+}
+
+.documents-page {
+  min-height: 100vh;
+  padding: 24px;
+  overflow-y: auto;
+}
+
+.documents-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: start;
+  margin-bottom: 20px;
+}
+
+.documents-header h1 {
+  margin: 0 0 6px;
+}
+
+.documents-header p,
+.document-card p {
+  margin: 4px 0;
+  opacity: 0.75;
+}
+
+.documents-back {
+  color: inherit;
+  border: 1px solid var(--border-color, #454545);
+  border-radius: 9px;
+  padding: 8px 12px;
+  text-decoration: none;
+}
+
+.documents-conversation {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.documents-conversation select {
+  max-width: 420px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color, #454545);
+  background: inherit;
+  color: inherit;
+}
+
+.documents-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 16px;
+}
+
+.documents-list,
+.document-history {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.document-card {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--border-color, #454545);
+  border-radius: 12px;
+  padding: 14px;
+}
+
+.document-card.selected {
+  border-color: var(--accent-baobab, #b99a63);
+}
+
+.document-card h2 {
+  margin: 0 0 4px;
+  font-size: 1rem;
+}
+
+.document-status {
+  display: inline-flex;
+  border-radius: 999px;
+  padding: 3px 8px;
+  background: rgba(128, 128, 128, 0.16);
+  font-size: 0.78rem;
+}
+
+.document-actions {
+  display: flex;
+  align-items: start;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.document-actions button,
+.document-history {
+  border-radius: 8px;
+}
+
+.document-actions button {
+  border: 1px solid var(--border-color, #454545);
+  background: transparent;
+  color: inherit;
+  padding: 7px 9px;
+  cursor: pointer;
+}
+
+.document-history {
+  border: 1px solid var(--border-color, #454545);
+  padding: 12px;
+  min-height: 160px;
+}
+
+.document-history h2 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+
+.document-version {
+  display: grid;
+  gap: 3px;
+  border-top: 1px solid var(--border-color, #454545);
+  padding: 9px 0;
+  font-size: 0.85rem;
+}
+
+@media (max-width: 800px) {
+  .documents-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .document-card {
+    flex-direction: column;
+  }
+}
+
 @media (max-width: 600px) {
   .attach-btn {
     padding: 8px;

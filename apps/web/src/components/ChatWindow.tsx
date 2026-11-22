@@ -516,6 +516,17 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
         onNotice: (notice) => {
           setRagNotice(notice);
         },
+
+        onCitations: (citations) => {
+          setMessages((previous) => {
+            const copy = [...previous];
+            const last = copy[copy.length - 1];
+            if (last?.role === "assistant" && last.streaming) {
+              copy[copy.length - 1] = { ...last, citations };
+            }
+            return copy;
+          });
+        },
       },
       messageIdToEdit ?? undefined, uploadedFileIds
     );
@@ -570,6 +581,24 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
                           {(attachment.size_bytes / (1024 * 1024)).toFixed(2)} Mo
                         </span>
                       </div>
+                    ))}
+                  </div>
+                )}
+                {message.citations && message.citations.length > 0 && (
+                  <div className="message-citations">
+                    <span>Sources :</span>
+                    {message.citations.map((citation) => (
+                      <span
+                        className="citation-chip"
+                        key={citation.passageId}
+                        title={
+                          citation.trustStatus === "unverified"
+                            ? "Source non vérifiée"
+                            : citation.trustStatus
+                        }
+                      >
+                        {citation.title} — passage {citation.passageIndex + 1}
+                      </span>
                     ))}
                   </div>
                 )}

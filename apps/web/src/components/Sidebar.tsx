@@ -80,6 +80,9 @@ export function Sidebar({ activeId, onSelect, onNew, refreshKey }: Props) {
       <Link to="/memory" className="owner-nav-link">
         Mémoire personnelle
       </Link>
+      <Link to="/documents" className="owner-nav-link">
+        Documents
+      </Link>
 
       <div className="sidebar-footer">
         {authError && <span role="alert">{authError}</span>}

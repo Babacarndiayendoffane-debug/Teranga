@@ -47,6 +47,7 @@ export interface Message {
   content: string;
   created_at: string;
   attachments?: MessageAttachment[];
+  citations?: Citation[];
 }
 
 export interface OwnerDashboard {
@@ -102,6 +103,60 @@ export interface UserMemory {
   content: string;
   source: string | null;
   created_at: string;
+}
+
+export interface Citation {
+  documentId: string;
+  documentVersion: number;
+  passageId: string;
+  title: string;
+  passageIndex: number;
+  excerptHash: string | null;
+  trustStatus:
+    | "unverified"
+    | "pending_review"
+    | "verified"
+    | "rejected"
+    | "outdated"
+    | "superseded";
+}
+
+export interface KnowledgeDocument {
+  documentId: string;
+  operationalStatus: "active" | "archived" | "deleted";
+  lifecycleStatus: string;
+  currentVersionId: string | null;
+  currentVersion: number | null;
+  mimeType: string | null;
+  sizeBytes: number | null;
+  versionCreatedAt: string | null;
+  fileId: string | null;
+  title: string | null;
+  indexingStatus: string | null;
+  fileLifecycleStatus: "active" | "archived" | "deleted" | null;
+  createdAt: string | null;
+}
+
+export interface KnowledgeDocumentHistory {
+  document: {
+    id: string;
+    operational_status: "active" | "archived" | "deleted";
+    current_version_id: string | null;
+  };
+  versions: Array<{
+    versionId: string;
+    versionNumber: number;
+    mimeType: string;
+    sizeBytes: number;
+    lifecycleStatus: string;
+    operationalStatus: "active" | "superseded" | "archived" | "deleted";
+    effectiveFrom: string;
+    effectiveUntil: string | null;
+    createdAt: string;
+    fileId: string | null;
+    title: string | null;
+    fileLifecycleStatus: "active" | "archived" | "deleted" | null;
+  }>;
 }
 
 export const api = {
@@ -162,6 +217,36 @@ export const api = {
     request<void>(`/files/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
+  listDocuments: (conversationId: string) =>
+    request<{ documents: KnowledgeDocument[] }>(
+      `/files/documents?conversationId=${encodeURIComponent(conversationId)}`,
+    ),
+  getDocumentHistory: (documentId: string, conversationId: string) =>
+    request<KnowledgeDocumentHistory>(
+      `/files/${encodeURIComponent(documentId)}/history?conversationId=${encodeURIComponent(conversationId)}`,
+    ),
+  replaceDocument: async (fileId: string, file: File) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    const response = await fetch(`${API_BASE}/files/${encodeURIComponent(fileId)}/replace`, {
+      method: "POST",
+      credentials: "include",
+      body: formData,
+    });
+    const body = await response.json().catch(() => ({ error: "Impossible de lire la réponse." }));
+    if (!response.ok) throw new Error(body.error || `Erreur ${response.status}`);
+    return body as { documentId: string; fileId: string; version: number; lifecycleStatus: string };
+  },
+  archiveDocument: (fileId: string) =>
+    request<{ lifecycleStatus: "archived" }>(
+      `/files/${encodeURIComponent(fileId)}/archive`,
+      { method: "PATCH" },
+    ),
+  restoreDocument: (fileId: string) =>
+    request<{ lifecycleStatus: "active" }>(
+      `/files/${encodeURIComponent(fileId)}/restore`,
+      { method: "PATCH" },
+    ),
   getMemories: () =>
     request<{ enabled: boolean; memories: UserMemory[] }>("/memories"),
 
@@ -198,6 +283,7 @@ export function streamChat(
     onDone: () => void;
     onError: (error: string) => void;
     onNotice?: (notice: { level: "info" | "warning"; message: string }) => void;
+    onCitations?: (citations: Citation[]) => void;
   },
   editMessageId?: string,
   fileIds?: string[]
@@ -250,6 +336,7 @@ export function streamChat(
             type?: unknown;
             text?: unknown;
             level?: unknown;
+            citations?: unknown;
           };
           if (evt.type === "delta" && typeof evt.text === "string") handlers.onDelta(evt.text);
           else if (evt.type === "done") handlers.onDone();
@@ -263,6 +350,12 @@ export function streamChat(
               level: evt.level,
               message: PUBLIC_RETRIEVAL_NOTICES[evt.level],
             });
+          }
+          else if (
+            evt.type === "citations" &&
+            Array.isArray(evt.citations)
+          ) {
+            handlers.onCitations?.(evt.citations as Citation[]);
           }
         }
       }

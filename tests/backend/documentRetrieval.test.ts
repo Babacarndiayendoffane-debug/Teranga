@@ -14,6 +14,7 @@ beforeEach(() => {
       original_name TEXT NOT NULL,
       mime_type TEXT NOT NULL,
       status TEXT NOT NULL,
+      lifecycle_status TEXT NOT NULL DEFAULT 'active',
       created_at TEXT NOT NULL
     );
     CREATE TABLE document_chunks (
