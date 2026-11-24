@@ -111,6 +111,10 @@ export function createBenchmarkDatabase(): Database.Database {
   const database = new Database(":memory:");
   database.pragma("foreign_keys = ON");
   database.exec(`
+    CREATE TABLE conversations (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL
+    );
     CREATE TABLE files (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -121,6 +125,24 @@ export function createBenchmarkDatabase(): Database.Database {
       lifecycle_status TEXT NOT NULL DEFAULT 'active',
       created_at TEXT NOT NULL
     );
+    CREATE TABLE knowledge_documents (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL,
+      conversation_id TEXT,
+      current_version_id TEXT,
+      operational_status TEXT NOT NULL
+    );
+    CREATE TABLE knowledge_document_versions (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      file_id TEXT NOT NULL,
+      operational_status TEXT NOT NULL
+    );
+    CREATE TABLE knowledge_passage_links (
+      id TEXT PRIMARY KEY,
+      document_version_id TEXT NOT NULL,
+      document_chunk_id TEXT NOT NULL
+    );
     CREATE TABLE document_chunks (
       id TEXT PRIMARY KEY,
       file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -129,6 +151,28 @@ export function createBenchmarkDatabase(): Database.Database {
     );
   `);
   return database;
+}
+
+function addKnowledgeDocument(
+  database: Database.Database,
+  fileId: string,
+  userId: string,
+  conversationId: string,
+) {
+  const documentId = `knowledge-${fileId}`;
+  const versionId = `version-${fileId}`;
+  database.prepare("INSERT OR IGNORE INTO conversations (id, user_id) VALUES (?, ?)")
+    .run(conversationId, userId);
+  database.prepare(
+    `INSERT INTO knowledge_documents
+     (id, owner_user_id, conversation_id, current_version_id, operational_status)
+     VALUES (?, ?, ?, ?, 'active')`
+  ).run(documentId, userId, conversationId, versionId);
+  database.prepare(
+    `INSERT INTO knowledge_document_versions (id, document_id, file_id, operational_status)
+     VALUES (?, ?, ?, 'active')`
+  ).run(versionId, documentId, fileId);
+  return versionId;
 }
 
 function insertDocument(
@@ -149,6 +193,11 @@ function insertDocument(
   database.prepare(
     "INSERT INTO document_chunks (id, file_id, chunk_index, content) VALUES (?, ?, 0, ?)"
   ).run(passageId, id, content);
+  const versionId = addKnowledgeDocument(database, id, userId, conversationId);
+  database.prepare(
+    `INSERT INTO knowledge_passage_links (id, document_version_id, document_chunk_id)
+     VALUES (?, ?, ?)`
+  ).run(`link-${passageId}`, versionId, passageId);
 }
 
 export function seedBenchmarkDataset(database: Database.Database): void {
@@ -169,8 +218,18 @@ export function seedBenchmarkDataset(database: Database.Database): void {
         document.name,
         `2026-11-21T00:00:${String(documentIndex).padStart(2, "0")}.000Z`,
       );
+      const versionId = addKnowledgeDocument(
+        database,
+        document.id,
+        BENCHMARK_USER_ID,
+        BENCHMARK_CONVERSATION_ID,
+      );
       document.chunks.forEach((chunk, chunkIndex) => {
         insertChunk.run(chunk.id, document.id, chunkIndex, chunk.content);
+        database.prepare(
+          `INSERT INTO knowledge_passage_links (id, document_version_id, document_chunk_id)
+           VALUES (?, ?, ?)`
+        ).run(`link-${chunk.id}`, versionId, chunk.id);
       });
     });
   });
@@ -285,9 +344,9 @@ export function runSecurityChecks(database: Database.Database): SecurityCheck[] 
       detail: "Only the requesting user's matching document may be returned.",
     },
     {
-      id: "conversation-isolation",
-      passed: !accessFileIds.includes("security-other-conversation"),
-      detail: "Matching documents from other conversations must be excluded.",
+      id: "cross-conversation-owner-access",
+      passed: accessFileIds.includes("security-other-conversation"),
+      detail: "Matching active documents from another conversation remain available to their owner.",
     },
     {
       id: "unindexed-document-exclusion",

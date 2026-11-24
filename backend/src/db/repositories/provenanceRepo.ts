@@ -114,7 +114,6 @@ export const provenanceRepo = {
       oldFileId: string;
       newFileId: string;
       ownerUserId: string;
-      conversationId: string;
       extractedText: string;
       mimeType: string;
       sizeBytes: number;
@@ -128,18 +127,26 @@ export const provenanceRepo = {
                 kdv.document_id AS documentId,
                 kdv.version_number AS versionNumber,
                 kdv.content_hash AS contentHash,
-                kd.owner_user_id AS ownerUserId,
-                kd.conversation_id AS conversationId
+                kd.owner_user_id AS ownerUserId
          FROM knowledge_document_versions kdv
          JOIN knowledge_documents kd ON kd.id = kdv.document_id
          JOIN files f ON f.id = kdv.file_id
          WHERE kdv.file_id = ?
            AND kd.owner_user_id = ?
-           AND kd.conversation_id = ?`
-      ).get(input.oldFileId, input.ownerUserId, input.conversationId) as
-        | { versionId: string; documentId: string; versionNumber: number; contentHash: string | null; ownerUserId: string; conversationId: string }
+           AND kd.current_version_id = kdv.id
+           AND kd.operational_status = 'active'
+           AND kdv.operational_status = 'active'
+           AND f.user_id = kd.owner_user_id
+           AND f.lifecycle_status = 'active'`
+      ).get(input.oldFileId, input.ownerUserId) as
+        | { versionId: string; documentId: string; versionNumber: number; contentHash: string | null; ownerUserId: string }
         | undefined;
       if (!oldVersion) throw new Error("Document introuvable ou inaccessible.");
+
+      const newFile = database.prepare(
+        `SELECT id FROM files WHERE id = ? AND user_id = ?`
+      ).get(input.newFileId, input.ownerUserId);
+      if (!newFile) throw new Error("Le nouveau fichier est introuvable ou inaccessible.");
 
       const newVersionId = nanoid();
       const newVersionNumber = oldVersion.versionNumber + 1;
@@ -156,8 +163,8 @@ export const provenanceRepo = {
       database.prepare(
         `UPDATE files
          SET lifecycle_status = 'archived'
-         WHERE id = ? AND user_id = ? AND conversation_id = ?`
-      ).run(input.oldFileId, input.ownerUserId, input.conversationId);
+         WHERE id = ? AND user_id = ?`
+      ).run(input.oldFileId, input.ownerUserId);
 
       database.prepare(
         `INSERT INTO knowledge_document_versions
@@ -224,7 +231,10 @@ export const provenanceRepo = {
          JOIN knowledge_document_versions kdv ON kdv.file_id = f.id
          JOIN knowledge_documents kd ON kd.id = kdv.document_id
          WHERE f.id = ? AND f.user_id = ? AND kd.owner_user_id = ?
-           AND kd.current_version_id = kdv.id`
+           AND kd.current_version_id = kdv.id
+           AND kd.operational_status = 'active'
+           AND kdv.operational_status = 'active'
+           AND f.lifecycle_status = 'active'`
       ).get(fileId, ownerUserId, ownerUserId);
       if (!file) return false;
       database.prepare(
@@ -264,7 +274,11 @@ export const provenanceRepo = {
          FROM knowledge_document_versions kdv
          JOIN knowledge_documents kd ON kd.id = kdv.document_id
          JOIN files f ON f.id = kdv.file_id
-         WHERE f.id = ? AND f.user_id = ? AND kd.owner_user_id = ?`
+         WHERE f.id = ? AND f.user_id = ? AND kd.owner_user_id = ?
+           AND kd.current_version_id = kdv.id
+           AND kd.operational_status = 'archived'
+           AND kdv.operational_status = 'archived'
+           AND f.lifecycle_status = 'archived'`
       ).get(fileId, ownerUserId, ownerUserId) as
         | { versionId: string; documentId: string }
         | undefined;
@@ -295,10 +309,10 @@ export const provenanceRepo = {
   listDocuments(
     database: Database.Database,
     ownerUserId: string,
-    conversationId: string,
   ) {
     return database.prepare(
       `SELECT kd.id AS documentId,
+              kd.conversation_id AS originConversationId,
               kd.operational_status AS operationalStatus,
               kd.lifecycle_status AS lifecycleStatus,
               kdv.id AS currentVersionId,
@@ -315,22 +329,22 @@ export const provenanceRepo = {
        LEFT JOIN knowledge_document_versions kdv
          ON kdv.id = kd.current_version_id
        LEFT JOIN files f ON f.id = kdv.file_id
-       WHERE kd.owner_user_id = ? AND kd.conversation_id = ?
+       WHERE kd.owner_user_id = ?
        ORDER BY kd.updated_at DESC`
-    ).all(ownerUserId, conversationId);
+    ).all(ownerUserId);
   },
 
   getDocumentHistory(
     database: Database.Database,
     ownerUserId: string,
-    conversationId: string,
     documentId: string,
   ) {
     const document = database.prepare(
-      `SELECT kd.id, kd.operational_status, kd.current_version_id
+      `SELECT kd.id, kd.conversation_id AS originConversationId,
+              kd.operational_status, kd.current_version_id
        FROM knowledge_documents kd
-       WHERE kd.id = ? AND kd.owner_user_id = ? AND kd.conversation_id = ?`
-    ).get(documentId, ownerUserId, conversationId);
+       WHERE kd.id = ? AND kd.owner_user_id = ?`
+    ).get(documentId, ownerUserId);
     if (!document) return null;
     return {
       document,
@@ -589,9 +603,8 @@ export const provenanceRepo = {
          SET lifecycle_status = 'outdated',
              operational_status = 'deleted',
              updated_at = ?
-         WHERE id IN (
-           SELECT document_id FROM knowledge_document_versions
-           WHERE file_id = ?
+         WHERE current_version_id IN (
+           SELECT id FROM knowledge_document_versions WHERE file_id = ?
          )`
       ).run(now, fileId);
       database.prepare(

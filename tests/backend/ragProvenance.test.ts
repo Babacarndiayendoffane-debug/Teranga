@@ -47,6 +47,7 @@ describe("RAG provenance foundation", () => {
     const suffix = crypto.randomUUID();
     const user = userRepo.create(`lifecycle-${suffix}@example.com`, "hash", "Lifecycle");
     const conversation = conversationRepo.create(user.id);
+    const laterConversation = conversationRepo.create(user.id);
     const oldFileId = `lifecycle-old-${suffix}`;
     const newFileId = `lifecycle-new-${suffix}`;
     insertFileAndChunks(db, {
@@ -66,11 +67,19 @@ describe("RAG provenance foundation", () => {
       chunks: [{ id: `old-chunk-${suffix}`, index: 0, content: "Ancienne règle ORION." }],
     });
 
+    expect(retrieveDocumentChunksDetailed(
+      db,
+      user.id,
+      laterConversation.id,
+      "ancienne règle",
+      { topK: 6 },
+    ).transmitted.map((item) => item.id)).toContain(`old-chunk-${suffix}`);
+
     db.prepare(
       `INSERT INTO files
        (id, user_id, conversation_id, original_name, stored_name, mime_type, size_bytes, status, lifecycle_status)
        VALUES (?, ?, ?, ?, ?, 'text/plain', ?, 'indexed', 'active')`
-    ).run(newFileId, user.id, conversation.id, "new.txt", `${newFileId}.txt`, 21);
+    ).run(newFileId, user.id, laterConversation.id, "new.txt", `${newFileId}.txt`, 21);
     db.prepare(
       `INSERT INTO document_chunks (id, file_id, chunk_index, content)
        VALUES (?, ?, 0, ?)`
@@ -80,7 +89,6 @@ describe("RAG provenance foundation", () => {
       oldFileId,
       newFileId,
       ownerUserId: user.id,
-      conversationId: conversation.id,
       extractedText: "Nouvelle règle ORION.",
       mimeType: "text/plain",
       sizeBytes: 21,
@@ -101,6 +109,7 @@ describe("RAG provenance foundation", () => {
       operational_status: "superseded",
       superseded_by_version_id: expect.any(String),
     });
+    expect(provenanceRepo.restoreDocument(db, oldFileId, user.id)).toBe(false);
 
     const oldResults = retrieveDocumentChunksDetailed(
       db,
@@ -112,12 +121,26 @@ describe("RAG provenance foundation", () => {
     const newResults = retrieveDocumentChunksDetailed(
       db,
       user.id,
-      conversation.id,
+      laterConversation.id,
       "nouvelle règle",
       { topK: 6 },
     );
     expect(oldResults.transmitted.map((item) => item.id)).not.toContain(`old-chunk-${suffix}`);
     expect(newResults.transmitted.map((item) => item.id)).toContain(`new-chunk-${suffix}`);
+    expect(provenanceRepo.listDocuments(db, user.id)).toHaveLength(1);
+    expect(provenanceRepo.getDocumentHistory(db, user.id, registered.documentId)?.versions)
+      .toHaveLength(2);
+    provenanceRepo.retireDocument(db, oldFileId);
+    expect(db.prepare(
+      "SELECT operational_status FROM knowledge_documents WHERE id = ?"
+    ).get(registered.documentId)).toEqual({ operational_status: "active" });
+    expect(retrieveDocumentChunksDetailed(
+      db,
+      user.id,
+      laterConversation.id,
+      "nouvelle règle",
+      { topK: 6 },
+    ).transmitted.map((item) => item.id)).toContain(`new-chunk-${suffix}`);
   });
 
   it("archives and restores a current document without changing provenance history", () => {
@@ -366,11 +389,12 @@ describe("RAG provenance foundation", () => {
     expect(provenanceRepo.linkAssistantResponse(db, assistant.id, runId)).toEqual([]);
   });
 
-  it("enforces owner and conversation scope for provenance candidates", () => {
+  it("allows same-owner cross-conversation provenance while rejecting another user's document", () => {
     const suffix = crypto.randomUUID();
     const owner = userRepo.create(`scope-owner-${suffix}@example.com`, "hash", "Owner");
     const other = userRepo.create(`scope-other-${suffix}@example.com`, "hash", "Other");
     const ownerConversation = conversationRepo.create(owner.id);
+    const ownerLaterConversation = conversationRepo.create(owner.id);
     const otherConversation = conversationRepo.create(other.id);
     const fileId = `scope-file-${suffix}`;
     const chunkId = `scope-chunk-${suffix}`;
@@ -390,15 +414,57 @@ describe("RAG provenance foundation", () => {
       sizeBytes: 14,
       chunks: [{ id: chunkId, index: 0, content: "Donnée privée." }],
     });
+    const ownerMessage = conversationRepo.addMessage(ownerLaterConversation.id, "user", "Question");
+    const ownerRunId = provenanceRepo.startRetrievalRun(db, {
+      userMessageId: ownerMessage.id,
+      conversationId: ownerLaterConversation.id,
+      query: "Donnée",
+      topK: 6,
+    });
+
+    expect(() => provenanceRepo.recordCandidates(db, ownerRunId, [{
+      chunk: {
+        id: chunkId,
+        fileId,
+        chunkIndex: 0,
+        originalName: "owner.txt",
+        content: "Donnée privée.",
+        score: 2,
+      },
+      examined: true,
+      selected: true,
+      transmitted: true,
+      selectionReason: "top_k",
+      transmittedExcerpt: "Donnée privée.",
+      rank: 1,
+      bm25Score: 2,
+    }])).not.toThrow();
+    provenanceRepo.completeRetrievalRun(db, ownerRunId, "success");
+    const ownerAssistant = conversationRepo.addMessage(ownerLaterConversation.id, "assistant", "Donnée privée.");
+    expect(provenanceRepo.linkAssistantResponse(db, ownerAssistant.id, ownerRunId)[0])
+      .toMatchObject({ documentId: registered.documentId, title: "owner.txt" });
+
     const otherMessage = conversationRepo.addMessage(otherConversation.id, "user", "Question");
-    const runId = provenanceRepo.startRetrievalRun(db, {
+    const otherRunId = provenanceRepo.startRetrievalRun(db, {
       userMessageId: otherMessage.id,
       conversationId: otherConversation.id,
       query: "Donnée",
       topK: 6,
     });
-
-    expect(() => provenanceRepo.recordCandidates(db, runId, [{
+    expect(provenanceRepo.listDocuments(db, other.id)).toEqual([]);
+    expect(provenanceRepo.getDocumentHistory(db, other.id, registered.documentId)).toBeNull();
+    expect(provenanceRepo.archiveDocument(db, fileId, other.id)).toBe(false);
+    expect(provenanceRepo.restoreDocument(db, fileId, other.id)).toBe(false);
+    expect(() => provenanceRepo.replaceDocument(db, {
+      oldFileId: fileId,
+      newFileId: fileId,
+      ownerUserId: other.id,
+      extractedText: "falsification",
+      mimeType: "text/plain",
+      sizeBytes: 14,
+      chunks: [],
+    })).toThrow();
+    expect(() => provenanceRepo.recordCandidates(db, otherRunId, [{
       chunk: {
         id: chunkId,
         fileId,
@@ -466,6 +532,12 @@ describe("RAG provenance foundation", () => {
     }]);
     provenanceRepo.retireDocument(db, fileId);
 
+    expect(retrieveDocumentChunksDetailed(
+      db,
+      user.id,
+      conversation.id,
+      "Texte sensible",
+    ).transmitted).toHaveLength(0);
     expect(db.prepare(
       "SELECT excerpt_snapshot FROM retrieval_candidates WHERE retrieval_run_id = ?"
     ).get(runId)).toEqual({ excerpt_snapshot: null });

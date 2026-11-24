@@ -7,20 +7,18 @@ import {
 } from "../lib/api";
 
 export default function DocumentsPage() {
-  const [conversationId, setConversationId] = useState("");
-  const [conversations, setConversations] = useState<Array<{ id: string; title: string }>>([]);
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
   const [history, setHistory] = useState<KnowledgeDocumentHistory | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  async function loadDocuments(id: string) {
+  async function loadDocuments() {
     setError(null);
     setHistory(null);
     setSelectedDocumentId(null);
     try {
-      const result = await api.listDocuments(id);
+      const result = await api.listDocuments();
       setDocuments(result.documents);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "Impossible de charger les documents.");
@@ -28,29 +26,17 @@ export default function DocumentsPage() {
   }
 
   useEffect(() => {
-    api.listConversations()
-      .then((result) => {
-        setConversations(result.conversations);
-        if (result.conversations[0]) {
-          setConversationId(result.conversations[0].id);
-          void loadDocuments(result.conversations[0].id);
-        }
-      })
+    void loadDocuments()
       .catch((loadError) => {
-        setError(loadError instanceof Error ? loadError.message : "Impossible de charger les conversations.");
+        setError(loadError instanceof Error ? loadError.message : "Impossible de charger les documents.");
       });
   }, []);
-
-  async function handleConversationChange(id: string) {
-    setConversationId(id);
-    await loadDocuments(id);
-  }
 
   async function handleHistory(documentId: string) {
     setError(null);
     try {
       setSelectedDocumentId(documentId);
-      setHistory(await api.getDocumentHistory(documentId, conversationId));
+      setHistory(await api.getDocumentHistory(documentId));
     } catch (historyError) {
       setError(historyError instanceof Error ? historyError.message : "Impossible de charger l'historique.");
     }
@@ -60,7 +46,7 @@ export default function DocumentsPage() {
     setError(null);
     try {
       await api.replaceDocument(fileId, file);
-      await loadDocuments(conversationId);
+      await loadDocuments();
     } catch (replaceError) {
       setError(replaceError instanceof Error ? replaceError.message : "Impossible de remplacer le document.");
     }
@@ -70,7 +56,7 @@ export default function DocumentsPage() {
     setError(null);
     try {
       await api.archiveDocument(fileId);
-      await loadDocuments(conversationId);
+      await loadDocuments();
     } catch (archiveError) {
       setError(archiveError instanceof Error ? archiveError.message : "Impossible d'archiver le document.");
     }
@@ -80,7 +66,7 @@ export default function DocumentsPage() {
     setError(null);
     try {
       await api.restoreDocument(fileId);
-      await loadDocuments(conversationId);
+      await loadDocuments();
     } catch (restoreError) {
       setError(restoreError instanceof Error ? restoreError.message : "Impossible de restaurer le document.");
     }
@@ -91,24 +77,12 @@ export default function DocumentsPage() {
       <header className="documents-header">
         <div>
           <h1>Documents</h1>
-          <p>Versions actives, archivées et historique documentaire.</p>
+          <p>Base de connaissances personnelle, versions et historique documentaire.</p>
         </div>
         <Link className="documents-back" to="/">Retour au chat</Link>
       </header>
 
       {error && <div className="error-banner" role="alert">{error}</div>}
-
-      <label className="documents-conversation">
-        Conversation
-        <select
-          value={conversationId}
-          onChange={(event) => void handleConversationChange(event.target.value)}
-        >
-          {conversations.map((conversation) => (
-            <option key={conversation.id} value={conversation.id}>{conversation.title}</option>
-          ))}
-        </select>
-      </label>
 
       <input
         ref={fileInputRef}
@@ -125,7 +99,7 @@ export default function DocumentsPage() {
 
       <div className="documents-layout">
         <section className="documents-list" aria-label="Liste des documents">
-          {documents.length === 0 && <p>Aucun document dans cette conversation.</p>}
+          {documents.length === 0 && <p>Aucun document dans votre base de connaissances.</p>}
           {documents.map((document) => (
             <article
               key={document.documentId}

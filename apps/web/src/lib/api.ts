@@ -123,6 +123,7 @@ export interface Citation {
 
 export interface KnowledgeDocument {
   documentId: string;
+  originConversationId: string | null;
   operationalStatus: "active" | "archived" | "deleted";
   lifecycleStatus: string;
   currentVersionId: string | null;
@@ -140,6 +141,7 @@ export interface KnowledgeDocument {
 export interface KnowledgeDocumentHistory {
   document: {
     id: string;
+    originConversationId: string | null;
     operational_status: "active" | "archived" | "deleted";
     current_version_id: string | null;
   };
@@ -217,13 +219,11 @@ export const api = {
     request<void>(`/files/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
-  listDocuments: (conversationId: string) =>
-    request<{ documents: KnowledgeDocument[] }>(
-      `/files/documents?conversationId=${encodeURIComponent(conversationId)}`,
-    ),
-  getDocumentHistory: (documentId: string, conversationId: string) =>
+  listDocuments: () =>
+    request<{ documents: KnowledgeDocument[] }>("/files/documents"),
+  getDocumentHistory: (documentId: string) =>
     request<KnowledgeDocumentHistory>(
-      `/files/${encodeURIComponent(documentId)}/history?conversationId=${encodeURIComponent(conversationId)}`,
+      `/files/${encodeURIComponent(documentId)}/history`,
     ),
   replaceDocument: async (fileId: string, file: File) => {
     const formData = new FormData();

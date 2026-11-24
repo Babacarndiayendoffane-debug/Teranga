@@ -259,31 +259,24 @@ filesRoutes.get("/", (req: AuthedRequest, res) => {
 
 filesRoutes.get("/documents", (req: AuthedRequest, res) => {
   const conversationId = String(req.query.conversationId ?? "");
-  if (!conversationId) {
-    return res.status(400).json({ error: "conversationId est requis." });
-  }
-  const conversation = conversationRepo.getById(conversationId);
-  if (!conversation || conversation.user_id !== req.userId) {
+  const conversation = conversationId ? conversationRepo.getById(conversationId) : null;
+  if (conversationId && (!conversation || conversation.user_id !== req.userId)) {
     return res.status(404).json({ error: "Conversation introuvable." });
   }
   return res.json({
-    documents: provenanceRepo.listDocuments(db, req.userId!, conversationId),
+    documents: provenanceRepo.listDocuments(db, req.userId!),
   });
 });
 
 filesRoutes.get("/:id/history", (req: AuthedRequest, res) => {
   const conversationId = String(req.query.conversationId ?? "");
-  if (!conversationId) {
-    return res.status(400).json({ error: "conversationId est requis." });
-  }
-  const conversation = conversationRepo.getById(conversationId);
-  if (!conversation || conversation.user_id !== req.userId) {
+  const conversation = conversationId ? conversationRepo.getById(conversationId) : null;
+  if (conversationId && (!conversation || conversation.user_id !== req.userId)) {
     return res.status(404).json({ error: "Conversation introuvable." });
   }
   const history = provenanceRepo.getDocumentHistory(
     db,
     req.userId!,
-    conversationId,
     req.params.id,
   );
   if (!history) return res.status(404).json({ error: "Document introuvable." });
@@ -433,21 +426,21 @@ filesRoutes.post("/:id/replace", (req: AuthedRequest, res) => {
     void (async () => {
       try {
         const oldFile = db.prepare(
-          `SELECT id, conversation_id, stored_name
-           FROM files
-           WHERE id = ? AND user_id = ? AND lifecycle_status = 'active'`
+          `SELECT f.id, f.conversation_id, f.stored_name
+           FROM files f
+           JOIN knowledge_document_versions kdv ON kdv.file_id = f.id
+           JOIN knowledge_documents kd ON kd.id = kdv.document_id
+           WHERE f.id = ? AND f.user_id = ? AND f.lifecycle_status = 'active'
+             AND kd.owner_user_id = f.user_id
+             AND kd.current_version_id = kdv.id
+             AND kd.operational_status = 'active'
+             AND kdv.operational_status = 'active'`
         ).get(req.params.id, req.userId) as
-          | { id: string; conversation_id: string; stored_name: string }
+          | { id: string; conversation_id: string | null; stored_name: string }
           | undefined;
         if (!oldFile) {
           await unlink(receivedFile.path).catch(() => undefined);
           return res.status(404).json({ error: "Document introuvable ou archivé." });
-        }
-
-        const conversation = conversationRepo.getById(oldFile.conversation_id);
-        if (!conversation || conversation.user_id !== req.userId) {
-          await unlink(receivedFile.path).catch(() => undefined);
-          return res.status(404).json({ error: "Document introuvable." });
         }
 
         const extracted = await extractAndValidate(receivedFile);
@@ -487,7 +480,6 @@ filesRoutes.post("/:id/replace", (req: AuthedRequest, res) => {
             oldFileId: oldFile.id,
             newFileId,
             ownerUserId: req.userId!,
-            conversationId: oldFile.conversation_id,
             extractedText: extracted.text,
             mimeType: extracted.mimeType,
             sizeBytes: receivedFile.size,

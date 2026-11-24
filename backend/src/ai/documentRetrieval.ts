@@ -44,12 +44,26 @@ export function retrieveDocumentChunksDetailed(
             f.original_name AS originalName
      FROM document_chunks dc
      INNER JOIN files f ON f.id = dc.file_id
+     INNER JOIN knowledge_passage_links kpl
+       ON kpl.document_chunk_id = dc.id
+     INNER JOIN knowledge_document_versions kdv
+       ON kdv.id = kpl.document_version_id
+      AND kdv.file_id = f.id
+     INNER JOIN knowledge_documents kd
+       ON kd.id = kdv.document_id
      WHERE f.user_id = ?
-       AND f.conversation_id = ?
+       AND kd.owner_user_id = f.user_id
+       AND kd.current_version_id = kdv.id
+       AND kd.operational_status = 'active'
+       AND kdv.operational_status = 'active'
        AND f.status = 'indexed'
-              AND f.lifecycle_status = 'active'
+       AND f.lifecycle_status = 'active'
        AND f.mime_type NOT LIKE 'image/%'
        AND length(trim(dc.content)) > 0
+       AND EXISTS (
+         SELECT 1 FROM conversations c
+         WHERE c.id = ? AND c.user_id = f.user_id
+       )
      ORDER BY f.created_at DESC, dc.chunk_index ASC
      LIMIT ?`
   ).all(userId, conversationId, maxCandidates) as DocumentChunkCandidate[];
@@ -123,7 +137,7 @@ export function retrieveDocumentChunksDetailed(
   };
 }
 
-/** Retrieves only text chunks belonging to this user's current conversation. */
+/** Retrieves active, current-version text chunks from this user's knowledge base. */
 export function retrieveDocumentChunks(
   database: Database.Database,
   userId: string,
