@@ -281,7 +281,9 @@ export function streamChat(
   handlers: {
     onDelta: (text: string) => void;
     onDone: () => void;
-    onError: (error: string) => void;
+    onError: (error: string, phase?: "generation" | "persistence") => void;
+    onCancelled?: () => void;
+    onInterrupted?: (error: string) => void;
     onNotice?: (notice: { level: "info" | "warning"; message: string }) => void;
     onCitations?: (citations: Citation[]) => void;
   },
@@ -291,11 +293,22 @@ export function streamChat(
   const controller = new AbortController();
 
   (async () => {
-    let errorReported = false;
-    const reportPublicError = () => {
-      if (errorReported) return;
-      errorReported = true;
-      handlers.onError(PUBLIC_CHAT_ERROR);
+    let terminalState: "done" | "error" | "cancelled" | "interrupted" | null = null;
+    const finishError = (phase: "generation" | "persistence" = "generation") => {
+      if (terminalState) return;
+      terminalState = "error";
+      handlers.onError(PUBLIC_CHAT_ERROR, phase);
+    };
+    const finishCancelled = () => {
+      if (terminalState) return;
+      terminalState = "cancelled";
+      handlers.onCancelled?.();
+    };
+    const finishInterrupted = () => {
+      if (terminalState) return;
+      terminalState = "interrupted";
+      if (handlers.onInterrupted) handlers.onInterrupted(PUBLIC_CHAT_ERROR);
+      else handlers.onError(PUBLIC_CHAT_ERROR, "generation");
     };
 
     try {
@@ -315,7 +328,7 @@ export function streamChat(
       });
 
       if (!res.ok || !res.body) {
-        reportPublicError();
+        finishError();
         return;
       }
 
@@ -331,16 +344,23 @@ export function streamChat(
         buffer = lines.pop() ?? "";
 
         for (const line of lines) {
+          if (terminalState) break;
           if (!line.startsWith("data:")) continue;
           const evt = JSON.parse(line.slice(5).trim()) as {
             type?: unknown;
             text?: unknown;
             level?: unknown;
             citations?: unknown;
+            phase?: unknown;
           };
           if (evt.type === "delta" && typeof evt.text === "string") handlers.onDelta(evt.text);
-          else if (evt.type === "done") handlers.onDone();
-          else if (evt.type === "error") reportPublicError();
+          else if (evt.type === "done") {
+            terminalState = "done";
+            handlers.onDone();
+          } else if (evt.type === "error") {
+            finishError(evt.phase === "persistence" ? "persistence" : "generation");
+          } else if (evt.type === "cancelled") finishCancelled();
+          else if (evt.type === "interrupted") finishInterrupted();
           else if (
             evt.type === "notice" &&
             (evt.level === "info" || evt.level === "warning") &&
@@ -357,13 +377,16 @@ export function streamChat(
           ) {
             handlers.onCitations?.(evt.citations as Citation[]);
           }
+          if (terminalState) break;
         }
+        if (terminalState) break;
       }
     } catch (error) {
-      if (!(error instanceof Error && error.name === "AbortError")) {
-        reportPublicError();
-      }
+      if (error instanceof Error && error.name === "AbortError") finishCancelled();
+      else finishInterrupted();
     }
+
+    if (!terminalState) finishInterrupted();
   })();
 
   return controller;

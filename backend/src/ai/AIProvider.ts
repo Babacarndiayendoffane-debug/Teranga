@@ -11,13 +11,37 @@ export interface ChatMessage {
   attachments?: AIMessageAttachment[];
 }
 
-export interface StreamChunk {
-  type: "delta" | "done" | "error";
-  text?: string;
-  finishReason?: string;
-  usage?: { inputTokens: number; outputTokens: number };
-  error?: string;
+export type ProviderErrorCategory =
+  | "authentication"
+  | "rate_limit"
+  | "invalid_request"
+  | "upstream"
+  | "network"
+  | "unknown";
+
+export type ProviderErrorPhase = "request" | "stream" | "response";
+
+export interface ProviderStreamError {
+  provider: string;
+  category: ProviderErrorCategory;
+  status?: number;
+  code?: string | number;
+  message: string;
+  cause: unknown;
+  phase: ProviderErrorPhase;
+  correlationId: string;
 }
+
+export type StreamChunk =
+  | { type: "delta"; text: string }
+  | {
+      type: "done";
+      finishReason?: string;
+      usage?: { inputTokens: number; outputTokens: number };
+    }
+  | { type: "error"; error: ProviderStreamError }
+  | { type: "cancelled"; finishReason?: string }
+  | { type: "interrupted" };
 
 export interface CompletionRequest {
   model: string;
@@ -25,6 +49,7 @@ export interface CompletionRequest {
   messages: ChatMessage[];
   maxTokens?: number;
   signal?: AbortSignal;
+  correlationId?: string;
 }
 
 export interface AIProvider {

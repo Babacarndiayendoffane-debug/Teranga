@@ -130,6 +130,12 @@ function parseEvents(body: string): Array<Record<string, string>> {
     .map((event) => JSON.parse(event.slice(5).trim()) as Record<string, string>);
 }
 
+function terminalEvents(events: Array<Record<string, string>>) {
+  return events.filter((event) =>
+    ["done", "error", "cancelled", "interrupted"].includes(event.type),
+  );
+}
+
 function createPersistedRetrievalChunk(
   originalName: string,
   content: string,
@@ -291,7 +297,7 @@ describe("chat RAG route", () => {
       .find((attachment) => attachment.name === "Extraits documentaires TERANGA");
     expect(retrievedAttachment?.text).toContain('[SOURCE: "allowed.txt" — passage 2]');
     expect(retrievedAttachment?.text).toContain("Le document indique que la sauvegarde est quotidienne.");
-    expect(events.some((event) => event.type === "done")).toBe(true);
+    expect(terminalEvents(events).map((event) => event.type)).toEqual(["done"]);
   });
 
   it("keeps instructions found in retrieved documents in the untrusted-data boundary", async () => {
@@ -323,7 +329,7 @@ describe("chat RAG route", () => {
     expect(notice).toMatchObject({ level: "info" });
     expect(notice?.message).toContain("Aucun passage documentaire pertinent");
     expect(events.some((event) => event.type === "delta")).toBe(true);
-    expect(events.some((event) => event.type === "done")).toBe(true);
+    expect(terminalEvents(events).map((event) => event.type)).toEqual(["done"]);
     expect(capturedRequests[0].systemPrompt).toContain("N'affirme pas avoir consulté");
     expect(capturedRequests[0].messages.flatMap((message) => message.attachments ?? []))
       .not.toContainEqual(expect.objectContaining({ name: "Extraits documentaires TERANGA" }));
@@ -437,6 +443,109 @@ describe("chat RAG route", () => {
       expect(logRecord).toMatchObject({ category: "provider", provider: "anthropic" });
       expect(logRecord.correlationId).toBe(errorEvent?.correlationId);
     } finally {
+      logError.mockRestore();
+    }
+  });
+
+  it("reports an interrupted terminal when the provider ends without done", async () => {
+    mocks.retrieveDocumentChunks.mockReturnValue([]);
+    mocks.streamCompletion.mockImplementation(async function* () {
+      yield { type: "delta", text: "Réponse incomplète." };
+    });
+
+    const { body } = await postChat();
+    const events = parseEvents(body);
+
+    expect(events.some((event) => event.type === "delta")).toBe(true);
+    expect(terminalEvents(events).map((event) => event.type)).toEqual(["interrupted"]);
+    expect(body).toContain(PUBLIC_CHAT_ERROR);
+  });
+
+  it("reports cancellation as its own terminal state", async () => {
+    mocks.retrieveDocumentChunks.mockReturnValue([]);
+    mocks.streamCompletion.mockImplementation(async function* () {
+      yield { type: "delta", text: "Réponse interrompue par l'utilisateur." };
+      yield { type: "cancelled", finishReason: "aborted" };
+    });
+
+    const { body } = await postChat();
+    const events = parseEvents(body);
+
+    expect(terminalEvents(events).map((event) => event.type)).toEqual(["cancelled"]);
+    expect(events.some((event) => event.type === "done")).toBe(false);
+  });
+
+  it("does not emit done when assistant-message persistence fails and keeps generated text", async () => {
+    mocks.retrieveDocumentChunks.mockReturnValue([]);
+    mocks.streamCompletion.mockImplementation(async function* () {
+      yield { type: "delta", text: "Texte généré conservé côté client." };
+      yield { type: "done", finishReason: "stop" };
+    });
+    const originalAddMessage = conversationRepo.addMessage;
+    const addMessageSpy = vi.spyOn(conversationRepo, "addMessage").mockImplementation(
+      (id, role, content) => {
+        if (role === "assistant") throw new Error("private database failure");
+        return originalAddMessage.call(conversationRepo, id, role, content);
+      },
+    );
+    const logError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      const { body } = await postChat();
+      const events = parseEvents(body);
+      const terminal = terminalEvents(events);
+
+      expect(events.some((event) => event.type === "delta" && event.text === "Texte généré conservé côté client.")).toBe(true);
+      expect(terminal).toHaveLength(1);
+      expect(terminal[0]).toMatchObject({
+        type: "error",
+        category: "persistence",
+        phase: "persistence",
+        generationSucceeded: true,
+        persistenceSucceeded: false,
+        error: PUBLIC_CHAT_ERROR,
+      });
+      expect(body).not.toContain("private database failure");
+      expect(conversationRepo.getMessages(conversationId).filter((entry) => entry.role === "assistant")).toHaveLength(0);
+      expect(JSON.stringify(logError.mock.calls)).toContain("private database failure");
+    } finally {
+      addMessageSpy.mockRestore();
+      logError.mockRestore();
+    }
+  });
+
+  it("rolls back the assistant message when citation persistence fails", async () => {
+    const chunk = createPersistedRetrievalChunk(
+      "citation-failure.txt",
+      "Une source de test pour simuler l'échec de citation.",
+    );
+    mocks.retrieveDocumentChunks.mockReturnValue([chunk]);
+    mocks.streamCompletion.mockImplementation(async function* () {
+      yield { type: "delta", text: "Réponse avec source." };
+      yield { type: "done", finishReason: "stop" };
+    });
+    const linkSpy = vi.spyOn(provenanceRepo, "linkAssistantResponse").mockImplementation(() => {
+      throw new Error("private citation persistence failure");
+    });
+    const logError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      const { body } = await postChat();
+      const events = parseEvents(body);
+      const terminal = terminalEvents(events);
+
+      expect(terminal).toHaveLength(1);
+      expect(terminal[0]).toMatchObject({
+        type: "error",
+        category: "persistence",
+        phase: "persistence",
+      });
+      expect(events.some((event) => event.type === "citations")).toBe(false);
+      expect(conversationRepo.getMessages(conversationId).filter((entry) => entry.role === "assistant")).toHaveLength(0);
+      expect(body).not.toContain("private citation persistence failure");
+      expect(JSON.stringify(logError.mock.calls)).toContain("private citation persistence failure");
+    } finally {
+      linkSpy.mockRestore();
       logError.mockRestore();
     }
   });

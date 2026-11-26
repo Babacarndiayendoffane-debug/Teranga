@@ -464,6 +464,16 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
     }
 
     setIsGenerating(true);
+    const finishLocalAssistant = () => {
+      setMessages((previous) => {
+        const copy = [...previous];
+        const last = copy[copy.length - 1];
+        if (last?.role === "assistant") {
+          copy[copy.length - 1] = { ...last, streaming: false };
+        }
+        return copy;
+      });
+    };
 
     abortRef.current = streamChat(
       conversationId,
@@ -507,10 +517,28 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
           if (wasEmpty) onFirstMessage();
         },
 
-        onError: (message) => {
+        onError: (message, phase) => {
           setIsGenerating(false);
+          finishLocalAssistant();
+          if (phase === "persistence") {
+            setError(
+              "La réponse a été générée, mais n'a pas pu être enregistrée. Elle reste affichée ici; copie-la avant de quitter."
+            );
+          } else {
+            setError(message);
+            refreshMessages();
+          }
+        },
+
+        onCancelled: () => {
+          setIsGenerating(false);
+          finishLocalAssistant();
+        },
+
+        onInterrupted: (message) => {
+          setIsGenerating(false);
+          finishLocalAssistant();
           setError(message);
-          refreshMessages();
         },
 
         onNotice: (notice) => {

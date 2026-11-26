@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import type { Part } from "@google/genai";
 import type { AIProvider, CompletionRequest, StreamChunk } from "../AIProvider.js";
+import { createProviderStreamError } from "../providerErrors.js";
 
 export class GeminiProvider implements AIProvider {
   readonly id = "gemini";
@@ -49,6 +50,7 @@ export class GeminiProvider implements AIProvider {
     let inputTokens = 0;
     let outputTokens = 0;
     let finishReason = "stop";
+    let phase: "request" | "stream" = "request";
 
     try {
       const contents = req.messages
@@ -87,6 +89,7 @@ export class GeminiProvider implements AIProvider {
         },
       });
 
+      phase = "stream";
       for await (const chunk of response) {
         const text = chunk.text;
 
@@ -118,17 +121,19 @@ export class GeminiProvider implements AIProvider {
         },
       };
     } catch (err: any) {
-      if (err?.name === "AbortError") {
-        yield {
-          type: "done",
-          finishReason: "aborted",
-        };
+      if (req.signal?.aborted || err?.name === "AbortError") {
+        yield { type: "cancelled", finishReason: "aborted" };
         return;
       }
 
       yield {
         type: "error",
-        error: `Erreur Gemini: ${err?.message ?? String(err)}`,
+        error: createProviderStreamError(
+          this.id,
+          err,
+          phase,
+          req.correlationId,
+        ),
       };
     }
   }

@@ -79,4 +79,109 @@ describe("chat SSE client", () => {
     }]);
     expect(JSON.stringify(notices)).not.toContain("private file path or secret");
   });
+
+  it("treats an unexpected EOF as interrupted rather than successful", async () => {
+    mockSseResponse([]);
+
+    const terminals: string[] = [];
+    let finish!: () => void;
+    const completed = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+
+    streamChat("conversation", "question", {
+      onDelta: () => undefined,
+      onDone: () => {
+        terminals.push("done");
+        finish();
+      },
+      onError: () => {
+        terminals.push("error");
+        finish();
+      },
+      onInterrupted: () => {
+        terminals.push("interrupted");
+        finish();
+      },
+    });
+
+    await completed;
+    expect(terminals).toEqual(["interrupted"]);
+  });
+
+  it("maps a browser abort to exactly one cancelled terminal state", async () => {
+    vi.stubGlobal("fetch", vi.fn((_url: string, options: { signal: AbortSignal }) =>
+      new Promise<Response>((_resolve, reject) => {
+        options.signal.addEventListener("abort", () => {
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        }, { once: true });
+      }),
+    ));
+
+    const terminals: string[] = [];
+    let finish!: () => void;
+    const completed = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+
+    const controller = streamChat("conversation", "question", {
+      onDelta: () => undefined,
+      onDone: () => {
+        terminals.push("done");
+        finish();
+      },
+      onError: () => {
+        terminals.push("error");
+        finish();
+      },
+      onCancelled: () => {
+        terminals.push("cancelled");
+        finish();
+      },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort();
+    await completed;
+
+    expect(terminals).toEqual(["cancelled"]);
+  });
+
+  it("keeps persistence failure details private while identifying the failure phase", async () => {
+    mockSseResponse([
+      { type: "delta", text: "Réponse générée." },
+      {
+        type: "error",
+        phase: "persistence",
+        error: "C:\\private\\secret.sqlite: SQL constraint failure",
+        correlationId: "internal-correlation",
+      },
+      { type: "done" },
+    ]);
+
+    const errors: Array<{ message: string; phase?: string }> = [];
+    const deltas: string[] = [];
+    let finish!: () => void;
+    const completed = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+
+    streamChat("conversation", "question", {
+      onDelta: (delta) => deltas.push(delta),
+      onDone: () => {
+        finish();
+      },
+      onError: (message, phase) => {
+        errors.push({ message, phase });
+        finish();
+      },
+    });
+
+    await completed;
+    expect(deltas.join("")).toBe("Réponse générée.");
+    expect(errors).toEqual([{
+      message: PUBLIC_CHAT_ERROR,
+      phase: "persistence",
+    }]);
+  });
 });

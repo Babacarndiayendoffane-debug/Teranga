@@ -13,6 +13,11 @@ import { retrieveDocumentChunksDetailed } from "../../ai/documentRetrieval.js";
 import { memoryRepo } from "../../db/repositories/memoryRepo.js";
 import { provenanceRepo, type PublicCitation } from "../../db/repositories/provenanceRepo.js";
 import { randomUUID } from "node:crypto";
+import {
+  createProviderStreamError,
+  isProviderStreamError,
+  sanitizeProviderMessage,
+} from "../../ai/providerErrors.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UPLOAD_DIR = path.resolve(__dirname, "../../../uploads");
 
@@ -36,19 +41,23 @@ function logChatError(
   category: ChatErrorCategory,
   provider?: string,
   error?: unknown,
+  suppliedCorrelationId?: string,
 ): string {
-  const correlationId = randomUUID();
+  const providerError = isProviderStreamError(error) ? error : undefined;
+  const originalError = providerError?.cause ?? error;
+  const correlationId = suppliedCorrelationId ?? providerError?.correlationId ?? randomUUID();
   const errorType = category === "client_disconnect"
     ? "ClientDisconnect"
-    : error instanceof TypeError
+    : originalError instanceof TypeError
       ? "TypeError"
-      : error instanceof RangeError
+      : originalError instanceof RangeError
         ? "RangeError"
-        : error instanceof Error
+        : originalError instanceof Error
           ? "Error"
           : "NonErrorThrow";
-  const safeProvider = provider === "gemini" || provider === "anthropic"
-    ? provider
+  const providerId = providerError?.provider ?? provider;
+  const safeProvider = providerId === "gemini" || providerId === "anthropic"
+    ? providerId
     : undefined;
   const diagnostics: Record<ChatErrorCategory, string> = {
     request: "Chat request processing failed.",
@@ -68,6 +77,29 @@ function logChatError(
     diagnostic: diagnostics[category],
     ...(safeProvider ? { provider: safeProvider } : {}),
     errorType,
+    ...(providerError
+      ? {
+          errorCategory: providerError.category,
+          ...(providerError.status !== undefined ? { status: providerError.status } : {}),
+          ...(providerError.code !== undefined
+            ? {
+                code: typeof providerError.code === "string"
+                  ? sanitizeProviderMessage(providerError.code)
+                  : providerError.code,
+              }
+            : {}),
+          phase: providerError.phase,
+          message: providerError.message,
+          cause: {
+            type: originalError instanceof Error ? originalError.name : typeof originalError,
+            ...(originalError instanceof Error
+              ? { message: sanitizeProviderMessage(originalError.message) }
+              : {}),
+          },
+        }
+      : originalError instanceof Error
+        ? { message: sanitizeProviderMessage(originalError.message) }
+        : {}),
   }));
   return correlationId;
 }
@@ -413,13 +445,14 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
   }
 
   const controller = new AbortController();
+  const generationCorrelationId = randomUUID();
   let activeProviderId: string | undefined;
   let disconnectLogged = false;
   const reportClientDisconnect = () => {
     if (disconnectLogged) return;
     disconnectLogged = true;
     controller.abort();
-    logChatError("client_disconnect", activeProviderId);
+    logChatError("client_disconnect", activeProviderId, undefined, generationCorrelationId);
   };
   const onClientAbort = reportClientDisconnect;
   const onResponseClose = () => {
@@ -430,6 +463,52 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
   res.on("close", onResponseClose);
 
   let fullText = "";
+  let terminalSent = false;
+  const sendTerminal = (event: Record<string, unknown>) => {
+    if (terminalSent) return;
+    terminalSent = true;
+    safeWrite(`data: ${JSON.stringify(event)}\n\n`);
+  };
+  const persistAssistantResponse = (
+    usage?: { inputTokens: number; outputTokens: number },
+  ): PublicCitation[] => {
+    let publicCitations: PublicCitation[] = [];
+    db.transaction(() => {
+      const assistantMessage = conversationRepo.addMessage(conversationId, "assistant", fullText);
+      if (retrievalRunId) {
+        publicCitations = provenanceRepo.linkAssistantResponse(
+          db,
+          assistantMessage.id,
+          retrievalRunId,
+        );
+      }
+      if (usage) {
+        db.prepare(
+          `INSERT INTO usage (id, user_id, conversation_id, model_name, tokens_input, tokens_output)
+           VALUES (lower(hex(randomblob(8))), ?, ?, ?, ?, ?)`,
+        ).run(req.userId, conversationId, modelConfig.model_name, usage.inputTokens, usage.outputTokens);
+      }
+    })();
+    return publicCitations;
+  };
+  const emitPersistenceFailure = (error: unknown) => {
+    const correlationId = logChatError(
+      "persistence",
+      activeProviderId,
+      error,
+      generationCorrelationId,
+    );
+    sendTerminal({
+      type: "error",
+      error: PUBLIC_CHAT_ERROR,
+      category: "persistence",
+      phase: "persistence",
+      generationSucceeded: true,
+      persistenceSucceeded: false,
+      correlationId,
+    });
+  };
+
   try {
     const provider = getProvider(modelConfig.provider);
     activeProviderId = provider.id;
@@ -455,75 +534,151 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
       ].filter(Boolean).join("\n\n"),
       messages: contextMessages,
       signal: controller.signal,
+      correlationId: generationCorrelationId,
     });
 
     for await (const chunk of stream) {
+      if (terminalSent) break;
+
       if (chunk.type === "delta" && chunk.text) {
         fullText += chunk.text;
         safeWrite(`data: ${JSON.stringify({ type: "delta", text: chunk.text })}\n\n`);
       } else if (chunk.type === "done") {
-        // Persiste même une réponse partielle (cas annulation en cours de génération)
-        if (fullText.trim().length > 0) {
+        if (!fullText.trim()) {
+          const error = createProviderStreamError(
+            provider.id,
+            new Error("Provider completed without response content."),
+            "stream",
+            generationCorrelationId,
+          );
+          const correlationId = logChatError(
+            "provider",
+            provider.id,
+            error,
+            generationCorrelationId,
+          );
+          sendTerminal({
+            type: "error",
+            error: PUBLIC_CHAT_ERROR,
+            category: "provider",
+            phase: "generation",
+            correlationId,
+          });
+          break;
+        }
+        try {
+          const publicCitations = persistAssistantResponse(chunk.usage);
+          if (publicCitations.length > 0) {
+            safeWrite(`data: ${JSON.stringify({
+              type: "citations",
+              citations: publicCitations,
+            })}\n\n`);
+          }
+          sendTerminal({ type: "done", finishReason: chunk.finishReason });
+        } catch (error) {
+          emitPersistenceFailure(error);
+        }
+        break;
+      } else if (chunk.type === "error") {
+        const providerError = isProviderStreamError(chunk.error)
+          ? chunk.error
+          : createProviderStreamError(
+              provider.id,
+              chunk.error ?? new Error("Provider stream returned an error."),
+              "stream",
+              generationCorrelationId,
+            );
+        const correlationId = logChatError(
+          "provider",
+          provider.id,
+          providerError,
+          providerError.correlationId,
+        );
+        sendTerminal({
+          type: "error",
+          error: PUBLIC_CHAT_ERROR,
+          category: "provider",
+          phase: "generation",
+          correlationId,
+        });
+        break;
+      } else if (chunk.type === "cancelled") {
+        if (fullText.trim()) {
           try {
-            let publicCitations: PublicCitation[] = [];
-            db.transaction(() => {
-              const assistantMessage = conversationRepo.addMessage(conversationId, "assistant", fullText);
-              if (retrievalRunId) {
-                publicCitations = provenanceRepo.linkAssistantResponse(
-                  db,
-                  assistantMessage.id,
-                  retrievalRunId,
-                );
-              }
-              if (chunk.usage) {
-                db.prepare(
-                  `INSERT INTO usage (id, user_id, conversation_id, model_name, tokens_input, tokens_output)
-                   VALUES (lower(hex(randomblob(8))), ?, ?, ?, ?, ?)`
-                ).run(req.userId, conversationId, modelConfig.model_name, chunk.usage.inputTokens, chunk.usage.outputTokens);
-              }
-            })();
+            const publicCitations = persistAssistantResponse();
             if (publicCitations.length > 0) {
               safeWrite(`data: ${JSON.stringify({
                 type: "citations",
                 citations: publicCitations,
               })}\n\n`);
             }
-          } catch (err) {
-            logChatError("persistence", provider.id, err);
+          } catch (error) {
+            emitPersistenceFailure(error);
+            break;
           }
         }
-        safeWrite(`data: ${JSON.stringify({ type: "done", finishReason: chunk.finishReason })}\n\n`);
-      } else if (chunk.type === "error") {
+        sendTerminal({ type: "cancelled" });
+        break;
+      } else if (chunk.type === "interrupted") {
         const correlationId = logChatError(
           "provider",
           provider.id,
-          new Error("Provider stream returned an error."),
+          new Error("Provider stream ended before completion."),
+          generationCorrelationId,
         );
-        safeWrite(`data: ${JSON.stringify({
-          type: "error",
+        sendTerminal({
+          type: "interrupted",
           error: PUBLIC_CHAT_ERROR,
-          category: "provider",
           correlationId,
-        })}\n\n`);
+        });
         break;
       }
     }
   } catch (error) {
-    if (
-      controller.signal.aborted ||
-      (error && typeof error === "object" && "name" in error && error.name === "AbortError")
-    ) {
+    if (controller.signal.aborted || (error && typeof error === "object" && "name" in error && error.name === "AbortError")) {
       if (!disconnectLogged) reportClientDisconnect();
+      sendTerminal({ type: "cancelled" });
     } else {
-      const correlationId = logChatError("provider", activeProviderId, error);
-      safeWrite(`data: ${JSON.stringify({
+      const providerError = isProviderStreamError(error)
+        ? error
+        : createProviderStreamError(
+            activeProviderId ?? "unknown",
+            error,
+            "stream",
+            generationCorrelationId,
+          );
+      const correlationId = logChatError(
+        "provider",
+        activeProviderId,
+        providerError,
+        generationCorrelationId,
+      );
+      sendTerminal({
         type: "error",
         error: PUBLIC_CHAT_ERROR,
         category: "provider",
+        phase: "generation",
         correlationId,
-      })}\n\n`);
+      });
     }
   } finally {
+    if (!terminalSent) {
+      if (controller.signal.aborted) {
+        sendTerminal({ type: "cancelled" });
+      } else {
+        const correlationId = logChatError(
+          "provider",
+          activeProviderId,
+          new Error("Provider stream ended without a terminal event."),
+          generationCorrelationId,
+        );
+        sendTerminal({
+          type: "interrupted",
+          error: PUBLIC_CHAT_ERROR,
+          correlationId,
+        });
+      }
+    }
     req.off("aborted", onClientAbort);
     res.off("close", onResponseClose);
     safeEnd();
