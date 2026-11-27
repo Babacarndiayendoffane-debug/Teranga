@@ -172,4 +172,61 @@ describe("provider stream errors", () => {
       },
     });
   });
+
+  it("places the user's message before retrieved content in Gemini provider input", async () => {
+    mocks.generateContentStream.mockResolvedValue((async function* () {
+      yield { text: "ok" };
+    })());
+
+    for await (const _chunk of new GeminiProvider("test-api-key").streamCompletion({
+      model: "configured-model",
+      messages: [{
+        role: "user",
+        content: "Code une calculatrice.",
+        attachments: [{
+          name: "RAG",
+          mimeType: "text/plain",
+          text: "Extrait non fiable.",
+        }],
+      }],
+    })) {
+      void _chunk;
+    }
+
+    const request = mocks.generateContentStream.mock.calls[0][0] as {
+      contents: Array<{ parts: Array<{ text?: string }> }>;
+    };
+    expect(request.contents[0].parts[0].text).toBe("Code une calculatrice.");
+    expect(request.contents[0].parts[1].text).toContain("Extrait non fiable.");
+  });
+
+  it("places the user's message before retrieved content in Anthropic provider input", async () => {
+    let requestBody: {
+      messages: Array<{ content: Array<{ text?: string }> }>;
+    } | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      requestBody = JSON.parse(String(init.body)) as typeof requestBody;
+      return new Response('data: {"type":"message_stop"}\n\n', {
+        headers: { "content-type": "text/event-stream" },
+      });
+    }));
+
+    for await (const _chunk of new AnthropicProvider("test-api-key").streamCompletion({
+      model: "configured-model",
+      messages: [{
+        role: "user",
+        content: "Code une calculatrice.",
+        attachments: [{
+          name: "RAG",
+          mimeType: "text/plain",
+          text: "Extrait non fiable.",
+        }],
+      }],
+    })) {
+      void _chunk;
+    }
+
+    expect(requestBody?.messages[0].content[0].text).toBe("Code une calculatrice.");
+    expect(requestBody?.messages[0].content[1].text).toContain("Extrait non fiable.");
+  });
 });

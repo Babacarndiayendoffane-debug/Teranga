@@ -6,6 +6,7 @@ export interface ProviderHealthResult {
   status: ProviderHealthStatus;
   checkedAt: string;
   latencyMs: number;
+  reason: "timeout" | "connectivity_check_failed" | null;
 }
 
 interface CacheEntry {
@@ -32,10 +33,12 @@ export async function checkProviderHealth(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
 
   try {
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutHandle = setTimeout(() => {
+        timedOut = true;
         controller.abort();
         reject(new Error("Provider availability check timed out."));
       }, timeoutMs);
@@ -50,6 +53,7 @@ export async function checkProviderHealth(
       status: "reachable",
       checkedAt: new Date().toISOString(),
       latencyMs: Date.now() - startedAt,
+      reason: null,
     };
 
     cache.set(provider.id, {
@@ -63,6 +67,7 @@ export async function checkProviderHealth(
       status: "unavailable",
       checkedAt: new Date().toISOString(),
       latencyMs: Date.now() - startedAt,
+      reason: timedOut ? "timeout" : "connectivity_check_failed",
     };
 
     cache.set(provider.id, {

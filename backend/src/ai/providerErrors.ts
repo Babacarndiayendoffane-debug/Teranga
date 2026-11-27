@@ -7,6 +7,7 @@ import type {
 
 const SECRET_PATTERNS = [
   /\bAIza[0-9A-Za-z_-]{20,}\b/g,
+  /\bgsk_[A-Za-z0-9_-]{16,}\b/g,
   /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi,
   /\b(?:x-api-key|api[_-]?key|authorization)\s*[:=]\s*["']?[^"' \r\n,;]+/gi,
 ];
@@ -21,6 +22,10 @@ export function sanitizeProviderMessage(value: string): string {
 
   for (const pattern of SECRET_PATTERNS) {
     message = message.replace(pattern, "[redacted-secret]");
+  }
+  for (const name of ["GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "CLOUDFLARE_API_TOKEN", "ANTHROPIC_API_KEY"]) {
+    const secret = process.env[name];
+    if (secret && secret.length >= 6) message = message.split(secret).join("[redacted-secret]");
   }
 
   return message.slice(0, 1000);
@@ -58,6 +63,7 @@ function classifyProviderError(
     return "authentication";
   }
   if (status === 429 || code === "RESOURCE_EXHAUSTED") return "rate_limit";
+  if (status === 408 || code === "ETIMEDOUT" || code === "TIMEOUT") return "timeout";
   if (status !== undefined && status >= 500) return "upstream";
   if (status !== undefined && status >= 400) return "invalid_request";
   if (
@@ -79,12 +85,18 @@ export function createProviderStreamError(
 ): ProviderStreamError {
   const status = statusOverride ?? getStatus(cause);
   const code = codeOverride ?? getCode(cause);
+  const retryAfterMs = readProperty(cause, "retryAfterMs");
+  const quota = readProperty(cause, "quota");
 
   return {
     provider,
     category: classifyProviderError(status, code, cause),
     ...(status !== undefined ? { status } : {}),
     ...(code !== undefined ? { code } : {}),
+    ...(typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs >= 0
+      ? { retryAfterMs }
+      : {}),
+    ...(quota && typeof quota === "object" ? { quota: quota as ProviderStreamError["quota"] } : {}),
     message: sanitizeProviderMessage(getErrorMessage(cause)),
     cause,
     phase,

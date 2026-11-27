@@ -22,7 +22,7 @@ export class GeminiProvider implements AIProvider {
 
   async checkAvailability(signal: AbortSignal): Promise<void> {
     const response = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
+      "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
       {
         method: "GET",
         headers: { "x-goog-api-key": this.apiKey },
@@ -38,6 +38,14 @@ export class GeminiProvider implements AIProvider {
 
     if (!Array.isArray(payload.models)) {
       throw new Error("Unexpected response from the Gemini models API.");
+    }
+    const model = payload.models.find((candidate: any) =>
+      candidate.name === "models/gemini-3.6-flash" &&
+      Array.isArray(candidate.supportedGenerationMethods) &&
+      candidate.supportedGenerationMethods.includes("generateContent")
+    );
+    if (!model) {
+      throw Object.assign(new Error("The configured free Gemini model is unavailable for generation."), { status: 404, code: "MODEL_NOT_AVAILABLE" });
     }
   }
   supportsVision(): boolean {
@@ -58,6 +66,7 @@ export class GeminiProvider implements AIProvider {
         .map((m) => ({
           role: m.role === "assistant" ? "model" : "user",
           parts: [
+            { text: m.content },
             ...(m.attachments ?? []).flatMap((attachment): Part[] => {
               if (attachment.text?.trim()) {
                 return [{
@@ -76,7 +85,6 @@ export class GeminiProvider implements AIProvider {
 
               return [];
             }),
-            { text: m.content },
           ],
         }));
       const response = await this.client.models.generateContentStream({

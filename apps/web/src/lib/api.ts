@@ -65,31 +65,44 @@ export interface OwnerDashboard {
     reachableProviderCount: number;
     unavailableProviderCount: number;
     aiCheckedAt: string | null;
+    providers: Array<{ id: string; name: string; configured: boolean; status: "reachable" | "degraded" | "quota_exhausted" | "unavailable" | "not_configured"; checkedAt: string | null; latencyMs: number | null; reason: "timeout" | "connectivity_check_failed" | null; monitoringAvailable: boolean; lastError: { category: string | null; statusCode: number | null; message: string | null; occurredAt: string } | null; lastUsedAt: string | null; fallbackCount: number | null; circuit: { state: "closed" | "open"; openUntil: string | null; failures: number } | null; quota: { limitRequests?: number; remainingRequests?: number; limitTokens?: number; remainingTokens?: number; resetRequests?: string; resetTokens?: string; neuronsUsed?: number } | null }>;
+    lastUsedProvider: string | null;
+    lastUsedProviderAvailable: boolean;
+    primaryProvider: string;
+    cloudflareFreeUsage: { model: string; usedNeurons: number; dailyFreeNeurons: number; applicationCeiling: number; remainingNeurons: number; resetAt: string } | null;
   };
   stats: {
     users: {
       total: number;
+      activeLast30Days: number;
       newLast7Days: number;
-    };
+    } | null;
     conversations: {
       total: number;
       createdLast7Days: number;
-    };
+    } | null;
     messages: {
       total: number;
       last24Hours: number;
-    };
+    } | null;
     files: {
       total: number;
       indexed: number;
       errors: number;
-    };
+    } | null;
     toolCalls: {
       total: number;
       failed: number;
-    };
+    } | null;
   };
+  recentConversations: Array<{ id: string; title: string; updatedAt: string; userId: string; userName: string; userEmail: string; messageCount: number }> | null;
+  recentActivity: Array<{ type: string; label: string; occurredAt: string; userName: string; conversationId: string | null }> | null;
+  recentErrors: Array<{ type: string; label: string; occurredAt: string; userName: string }> | null;
+  sectionErrors: Record<string, string>;
 }
+export interface OwnerUser { id: string; email: string; displayName: string; role: "owner" | "user"; createdAt: string; conversationCount: number; messageCount: number; lastActiveAt: string | null }
+export interface OwnerUserDetail { user: Omit<OwnerUser, "conversationCount" | "messageCount" | "lastActiveAt">; conversations: Array<{ id: string; title: string; createdAt: string; updatedAt: string; messageCount: number }>; usage: { requests: number; inputTokens: number; outputTokens: number; lastUsedAt: string | null }; files: { total: number; indexed: number; errors: number } }
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -269,6 +282,8 @@ export const api = {
     request<{ owner: { id: string; displayName: string; email: string; role: "owner" } }>("/owner/me"),
 
   getOwnerDashboard: () => request<OwnerDashboard>("/owner/dashboard"),
+  searchOwnerUsers: (q = "") => request<{ users: OwnerUser[] }>("/owner/users?q=" + encodeURIComponent(q)),
+  getOwnerUser: (id: string) => request<OwnerUserDetail>("/owner/users/" + encodeURIComponent(id)),
 };
 
 /**

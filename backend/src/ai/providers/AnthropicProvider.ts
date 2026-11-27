@@ -66,6 +66,7 @@ export class AnthropicProvider implements AIProvider {
         role: m.role,
         content: m.attachments?.length
           ? [
+              { type: "text", text: m.content },
               ...m.attachments.flatMap((attachment): any[] => {
                 if (attachment.text?.trim()) {
                   return [{
@@ -87,7 +88,6 @@ export class AnthropicProvider implements AIProvider {
 
                 return [];
               }),
-              { type: "text", text: m.content },
             ]
           : m.content,
       })),

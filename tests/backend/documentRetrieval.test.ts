@@ -141,6 +141,104 @@ describe("retrieveDocumentChunks", () => {
     expect(result[0].fileId).toBe("f-owner-copy");
   });
 
+  it("retrieves a document globally across the owner's conversations", () => {
+    const result = retrieveDocumentChunks(
+      database,
+      "user-1",
+      "conversation-1",
+      "sécurité informatique données",
+      { topK: 12 },
+    );
+
+    expect(result.map((chunk) => chunk.fileId)).toContain("f-other-conversation");
+  });
+
+  it("excludes archived documents from new retrievals", () => {
+    database.prepare("UPDATE knowledge_documents SET operational_status = 'archived' WHERE id = ?")
+      .run("doc-f-owner");
+
+    const result = retrieveDocumentChunks(
+      database,
+      "user-1",
+      "conversation-1",
+      "sécurité informatique données",
+      { topK: 12 },
+    );
+
+    expect(result.map((chunk) => chunk.fileId)).not.toContain("f-owner");
+    expect(result.map((chunk) => chunk.fileId)).toContain("f-other-conversation");
+  });
+
+  it("excludes deleted documents and versions from new retrievals", () => {
+    database.prepare("UPDATE knowledge_documents SET operational_status = 'deleted' WHERE id = ?")
+      .run("doc-f-owner");
+    database.prepare("UPDATE knowledge_document_versions SET operational_status = 'deleted' WHERE id = ?")
+      .run("version-f-owner");
+    database.prepare("UPDATE files SET lifecycle_status = 'deleted' WHERE id = ?")
+      .run("f-owner");
+
+    const result = retrieveDocumentChunks(
+      database,
+      "user-1",
+      "conversation-1",
+      "sécurité informatique données",
+      { topK: 12 },
+    );
+
+    expect(result.map((chunk) => chunk.fileId)).not.toContain("f-owner");
+  });
+
+  it("retrieves only the active current version after a document replacement", () => {
+    const insertFile = database.prepare(
+      `INSERT INTO files
+       (id, user_id, conversation_id, original_name, mime_type, status, lifecycle_status, created_at)
+       VALUES (?, ?, ?, ?, 'text/plain', 'indexed', 'active', ?)`,
+    );
+    insertFile.run(
+      "f-owner-replacement",
+      "user-1",
+      "conversation-2",
+      "cours-remplace.txt",
+      "2026-02-01",
+    );
+    database.prepare(
+      "INSERT INTO document_chunks (id, file_id, chunk_index, content) VALUES (?, ?, ?, ?)",
+    ).run("c-owner-replacement", "f-owner-replacement", 0, "Sécurité informatique et données après remplacement.");
+    database.prepare(
+      `INSERT INTO knowledge_document_versions (id, document_id, file_id, operational_status)
+       VALUES ('version-owner-replacement', 'doc-f-owner', 'f-owner-replacement', 'active')`,
+    ).run();
+    database.prepare(
+      "INSERT INTO knowledge_passage_links (id, document_version_id, document_chunk_id) VALUES (?, ?, ?)",
+    ).run("link-owner-replacement", "version-owner-replacement", "c-owner-replacement");
+    database.prepare(
+      "UPDATE knowledge_documents SET current_version_id = ? WHERE id = ?",
+    ).run("version-owner-replacement", "doc-f-owner");
+
+    const result = retrieveDocumentChunks(
+      database,
+      "user-1",
+      "conversation-1",
+      "sécurité informatique données",
+      { topK: 12 },
+    );
+
+    expect(result.map((chunk) => chunk.id)).toContain("c-owner-replacement");
+    expect(result.map((chunk) => chunk.id)).not.toContain("c-owner");
+  });
+
+  it("never retrieves passages belonging to another user", () => {
+    const result = retrieveDocumentChunks(
+      database,
+      "user-1",
+      "conversation-1",
+      "sécurité informatique données",
+      { topK: 12 },
+    );
+
+    expect(result.map((chunk) => chunk.fileId)).not.toContain("f-other-user");
+  });
+
   it("n'ajoute pas un fragment final incomplet quand le budget restant est insuffisant", () => {
     database.prepare("UPDATE files SET lifecycle_status = 'archived' WHERE id = ?").run("f-other-conversation");
     database.prepare("UPDATE document_chunks SET content = ? WHERE id = ?").run("A".repeat(900), "c-owner");

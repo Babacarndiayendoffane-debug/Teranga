@@ -51,6 +51,100 @@ type SpeechWindow = Window & {
   webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
 };
 
+/* ── SVG Icons ─────────────────────────────────────────────────────────────── */
+
+function IconSend() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M2 8l12-5-5 12-2-5-5-2z" fill="currentColor" />
+    </svg>
+  );
+}
+
+function IconStop() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+      <rect x="2" y="2" width="10" height="10" rx="2" />
+    </svg>
+  );
+}
+
+function IconPaperclip() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <path d="M13.5 7.5l-6 6a3 3 0 01-4.24-4.24l6-6a2 2 0 012.83 2.83l-6 6a1 1 0 01-1.41-1.41l5.5-5.5" />
+    </svg>
+  );
+}
+
+function IconMic() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" />
+      <path d="M3 7.5a5 5 0 0010 0M8 13v2" />
+    </svg>
+  );
+}
+
+function IconSpeaker() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <path d="M2 5.5h2.5L8 2v12l-3.5-3.5H2z" />
+      <path d="M11 5.5a3 3 0 010 5" />
+    </svg>
+  );
+}
+
+function IconEdit() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <path d="M11.5 2.5l2 2L5 13H3v-2z" />
+    </svg>
+  );
+}
+
+function IconCopy() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <rect x="5" y="5" width="8" height="8" rx="1" />
+      <path d="M3 11V3h8" />
+    </svg>
+  );
+}
+
+function LoadingDots() {
+  return (
+    <span
+      aria-label="TERANGA réfléchit"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "4px",
+        padding: "4px 0",
+      }}
+    >
+      {[0, 1, 2].map((i) => (
+        <span
+          key={i}
+          style={{
+            width: "6px",
+            height: "6px",
+            borderRadius: "50%",
+            background: "var(--t-accent)",
+            animation: `dot-pulse 1.4s ease-in-out ${i * 0.2}s infinite`,
+          }}
+        />
+      ))}
+      <style>{`
+        @keyframes dot-pulse {
+          0%, 80%, 100% { opacity: 0.3; transform: scale(0.8); }
+          40% { opacity: 1; transform: scale(1); }
+        }
+      `}</style>
+    </span>
+  );
+}
+
 export function ChatWindow({ conversationId, onFirstMessage }: Props) {
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [input, setInput] = useState("");
@@ -62,6 +156,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
   const [speakingIndex, setSpeakingIndex] = useState<number | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -128,6 +223,14 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
       behavior: "smooth",
     });
   }, [messages]);
+
+  /* Auto-resize textarea */
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 200) + "px";
+  }, [input]);
 
   function handleToggleListening() {
     if (isGenerating) {
@@ -308,6 +411,13 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
     setSpeakingIndex(index);
 
     window.speechSynthesis.speak(utterance);
+  }
+
+  function handleCopy(index: number, text: string) {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopiedIndex(index);
+      setTimeout(() => setCopiedIndex(null), 2000);
+    });
   }
 
   function refreshMessages() {
@@ -584,6 +694,28 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
       <div className="messages" ref={scrollRef}>
         {messages.length === 0 && (
           <div className="empty-state">
+            <div
+              aria-hidden="true"
+              style={{
+                width: "56px",
+                height: "56px",
+                borderRadius: "var(--t-radius-xl)",
+                background: "var(--t-accent-soft)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                marginBottom: "8px",
+              }}
+            >
+              <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+                <path
+                  d="M14 3C7.925 3 3 7.925 3 14s4.925 11 11 11 11-4.925 11-11S20.075 3 14 3z"
+                  stroke="var(--t-accent)"
+                  strokeWidth="1.5"
+                />
+                <path d="M10 13.5h8M10 17h5" stroke="var(--t-accent)" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </div>
             <h2>Bonjour !</h2>
             <p>Pose une question pour démarrer la conversation.</p>
           </div>
@@ -592,18 +724,50 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
         {messages.map((message, index) => (
           <div key={index} className={`message-row ${message.role}`}>
             <div className="message-content">
-              <div className="message-bubble">
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm, remarkMath]}
-                  rehypePlugins={[rehypeKatex, rehypeHighlight]}
+              {/* Role indicator for assistant */}
+              {message.role === "assistant" && index > 0 && (
+                <div
+                  style={{
+                    fontSize: "var(--t-text-xs)",
+                    color: "var(--t-text-muted)",
+                    marginBottom: "6px",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    fontWeight: 500,
+                    letterSpacing: "0.04em",
+                  }}
                 >
-                  {message.content || "…"}
-                </ReactMarkdown>
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: "6px",
+                      height: "6px",
+                      borderRadius: "50%",
+                      background: "var(--t-accent)",
+                      flexShrink: 0,
+                    }}
+                  />
+                  TERANGA
+                </div>
+              )}
+
+              <div className="message-bubble">
+                {message.streaming && !message.content ? (
+                  <LoadingDots />
+                ) : (
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm, remarkMath]}
+                    rehypePlugins={[rehypeKatex, rehypeHighlight]}
+                  >
+                    {message.content || "…"}
+                  </ReactMarkdown>
+                )}
                 {message.attachments && message.attachments.length > 0 && (
                   <div className="message-attachments">
                     {message.attachments.map((attachment) => (
                       <div className="message-attachment-chip" key={attachment.id}>
-                        <span aria-hidden="true">📎</span>
+                        <IconPaperclip />
                         <span>{attachment.original_name}</span>
                         <span className="attachment-size">
                           {(attachment.size_bytes / (1024 * 1024)).toFixed(2)} Mo
@@ -614,7 +778,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
                 )}
                 {message.citations && message.citations.length > 0 && (
                   <div className="message-citations">
-                    <span>Sources :</span>
+                    <span style={{ fontWeight: 600 }}>Sources :</span>
                     {message.citations.map((citation) => (
                       <span
                         className="citation-chip"
@@ -630,15 +794,25 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
                     ))}
                   </div>
                 )}
-                {message.streaming && (
+                {message.streaming && message.content && (
                   <span className="cursor-blink" aria-hidden="true">{"\u2588"}</span>
                 )}
               </div>
 
+              {/* Assistant message actions */}
               {message.role === "assistant" &&
                 message.content.trim() &&
                 !message.streaming && (
                   <div className="message-actions">
+                    <button
+                      type="button"
+                      className="speak-btn"
+                      onClick={() => handleCopy(index, message.content)}
+                      aria-label="Copier la réponse"
+                    >
+                      <IconCopy />
+                      {copiedIndex === index ? "Copié !" : "Copier"}
+                    </button>
                     <button
                       type="button"
                       className="speak-btn"
@@ -650,11 +824,13 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
                           : "Lire la réponse à voix haute"
                       }
                     >
-                      {speakingIndex === index ? "Arrêter la lecture" : "Lire à voix haute"}
+                      <IconSpeaker />
+                      {speakingIndex === index ? "Arrêter" : "Écouter"}
                     </button>
                   </div>
                 )}
 
+              {/* User message actions */}
               {message.role === "user" && message.id && !isGenerating && (
                 <div className="message-actions">
                   <button
@@ -663,6 +839,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
                     onClick={() => handleEditMessage(message)}
                     aria-label="Modifier ce message"
                   >
+                    <IconEdit />
                     Modifier
                   </button>
                 </div>
@@ -700,7 +877,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
               key={`${file.name}-${file.lastModified}-${index}`}
             >
               <span className="pending-attachment-name">
-                📎 {file.name} ({(file.size / (1024 * 1024)).toFixed(2)} Mo)
+                <IconPaperclip /> {file.name} ({(file.size / (1024 * 1024)).toFixed(2)} Mo)
               </span>
               <button
                 type="button"
@@ -747,7 +924,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
               handleSend();
             }
           }}
-          placeholder={editingMessageId ? "Modifie ton message puis clique sur Renvoyer…" : "Écris ou dicte ton message à TERANGA…"}
+          placeholder={editingMessageId ? "Modifie ton message puis clique sur Renvoyer…" : "Message à TERANGA…"}
           rows={1}
           aria-label="Message à envoyer à TERANGA"
         />
@@ -761,7 +938,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
             aria-label="Joindre des fichiers"
             title="Joindre un PDF, un document ou une image"
           >
-            📎 Joindre
+            <IconPaperclip />
           </button>
           <button
             type="button"
@@ -776,7 +953,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
               isListening ? "Arrêter la dictée" : "Dicter un message"
             }
           >
-            {isListening ? "Arrêter" : "Dicter"}
+            <IconMic />
           </button>
 
           {isGenerating ? (
@@ -784,8 +961,10 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
               type="button"
               className="stop-btn"
               onClick={handleStop}
+              aria-label="Arrêter la génération"
             >
-              Arrêter
+              <IconStop />
+              <span style={{ marginLeft: "6px" }}>Stop</span>
             </button>
           ) : (
             <button
@@ -793,8 +972,12 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
               className="send-btn"
               onClick={handleSend}
               disabled={!input.trim() && selectedFiles.length === 0}
+              aria-label={editingMessageId ? "Renvoyer le message" : "Envoyer le message"}
             >
-              {editingMessageId ? "Renvoyer" : "Envoyer"}
+              <IconSend />
+              <span style={{ marginLeft: "6px" }}>
+                {editingMessageId ? "Renvoyer" : "Envoyer"}
+              </span>
             </button>
           )}
         </div>
@@ -808,4 +991,3 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
     </div>
   );
 }
-

@@ -17,6 +17,7 @@ export type ProviderErrorCategory =
   | "invalid_request"
   | "upstream"
   | "network"
+  | "timeout"
   | "unknown";
 
 export type ProviderErrorPhase = "request" | "stream" | "response";
@@ -30,6 +31,18 @@ export interface ProviderStreamError {
   cause: unknown;
   phase: ProviderErrorPhase;
   correlationId: string;
+  retryAfterMs?: number;
+  quota?: ProviderQuotaMetadata;
+}
+
+export interface ProviderQuotaMetadata {
+  limitRequests?: number;
+  remainingRequests?: number;
+  limitTokens?: number;
+  remainingTokens?: number;
+  resetRequests?: string;
+  resetTokens?: string;
+  neuronsUsed?: number;
 }
 
 export type StreamChunk =
@@ -38,6 +51,7 @@ export type StreamChunk =
       type: "done";
       finishReason?: string;
       usage?: { inputTokens: number; outputTokens: number };
+      quota?: ProviderQuotaMetadata;
     }
   | { type: "error"; error: ProviderStreamError }
   | { type: "cancelled"; finishReason?: string }
@@ -55,6 +69,7 @@ export interface CompletionRequest {
 export interface AIProvider {
   readonly id: string;
   supportsVision(): boolean;
+  supportsTools?(): boolean;
   checkAvailability(signal: AbortSignal): Promise<void>;
   streamCompletion(req: CompletionRequest): AsyncGenerator<StreamChunk>;
 }
