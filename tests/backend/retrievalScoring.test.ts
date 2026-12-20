@@ -53,4 +53,42 @@ describe("rankDocumentChunks", () => {
     const result = rankDocumentChunks("astrophysique quantique", candidates, 5);
     expect(result).toEqual([]);
   });
+
+  it("retient le document de marché pertinent dans le scénario business en Indonésie", () => {
+    const mixedDocuments: DocumentChunkCandidate[] = [
+      {
+        id: "math",
+        fileId: "math-file",
+        chunkIndex: 0,
+        originalName: "mathematiques.pdf",
+        content: "Calculer l'aire d'un rectangle et résoudre les exercices de géométrie.",
+      },
+      {
+        id: "physics",
+        fileId: "physics-file",
+        chunkIndex: 0,
+        originalName: "physique.pdf",
+        content: "Étudier la vitesse, la force et l'accélération du mobile.",
+      },
+      {
+        id: "unrelated",
+        fileId: "unrelated-file",
+        chunkIndex: 0,
+        originalName: "roman.pdf",
+        content: "Un récit familial se déroule dans un village au bord d'une rivière.",
+      },
+      {
+        id: "indonesia-business",
+        fileId: "market-file",
+        chunkIndex: 0,
+        originalName: "marche-indonesien.pdf",
+        content: "En Indonésie, tester un service de collecte et de vente directe des récoltes aux restaurants locaux avant d'investir.",
+      },
+    ];
+
+    const result = rankDocumentChunks("Donne-moi une idée de business en Indonésie.", mixedDocuments, 12);
+
+    expect(result.map((item) => item.id)).toEqual(["indonesia-business"]);
+    expect(result[0].score).toBeGreaterThan(0);
+  });
 });

@@ -3,7 +3,7 @@ import { createProviderStreamError } from "../providerErrors.js";
 
 export const SAFE_MODELS = {
   groq: "openai/gpt-oss-20b",
-  openrouter: "openrouter/free",
+  openrouter: "nvidia/nemotron-3.5-super-vl:free",
   cloudflare: "@cf/zai-org/glm-4.7-flash",
 } as const;
 
@@ -92,7 +92,8 @@ export abstract class OpenAICompatibleProvider implements AIProvider {
         method: "POST",
         headers: { "content-type": "application/json", Authorization: "Bearer " + this.apiKey, ...this.extraHeaders },
         body: JSON.stringify({
-          model: this.modelId,
+          // The router may provide a catalogue-selected model for this request.
+          model: this.id === "openrouter" ? request.model || this.modelId : this.modelId,
           messages: [
             ...(request.systemPrompt ? [{ role: "system", content: request.systemPrompt }] : []),
             ...request.messages.map((message) => ({ role: message.role, content: messageContent(message, this.supportsVision()) })),
@@ -126,6 +127,7 @@ export abstract class OpenAICompatibleProvider implements AIProvider {
       return;
     }
 
+    yield { type: "connected" };
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const quota = quotaFromHeaders(response.headers);

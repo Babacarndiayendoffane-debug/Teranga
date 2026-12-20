@@ -4,6 +4,8 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
+import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { authRoutes } from "./api/routes/authRoutes.js";
 import { conversationRoutes } from "./api/routes/conversationRoutes.js";
 import { chatRoutes } from "./api/routes/chatRoutes.js";
@@ -18,6 +20,14 @@ import { validateServerConfig } from "./serverConfig.js";
 
 const app = express();
 const PORT = process.env.PORT || 4000;
+app.use("/api/chat", (_req, res, next) => {
+  res.locals.chatMetrics = {
+    correlationId: randomUUID(),
+    requestStartedAt: performance.now(),
+    requestReceivedAt: new Date().toISOString(),
+  };
+  next();
+});
 initProviders();
 const { isProduction, webOrigin, trustedProxyHops } = validateServerConfig(
   process.env,

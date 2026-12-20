@@ -361,7 +361,7 @@ describe("RAG provenance foundation", () => {
     const assistantMessage = db.transaction(() =>
       conversationRepo.addMessage(conversation.id, "assistant", "La sauvegarde est quotidienne.")
     )();
-    const citations = provenanceRepo.linkAssistantResponse(db, assistantMessage.id, runId);
+    const citations = provenanceRepo.linkAssistantResponse(db, assistantMessage.id, runId, new Set([chunkId]));
     expect(citations).toHaveLength(1);
     expect(citations[0]).toMatchObject({
       documentId: registered.documentId,
@@ -386,7 +386,7 @@ describe("RAG provenance foundation", () => {
     });
     provenanceRepo.completeRetrievalRun(db, runId, "no_results");
     const assistant = conversationRepo.addMessage(conversation.id, "assistant", "Je n'ai pas de source.");
-    expect(provenanceRepo.linkAssistantResponse(db, assistant.id, runId)).toEqual([]);
+    expect(provenanceRepo.linkAssistantResponse(db, assistant.id, runId, new Set())).toEqual([]);
   });
 
   it("allows same-owner cross-conversation provenance while rejecting another user's document", () => {
@@ -441,7 +441,7 @@ describe("RAG provenance foundation", () => {
     }])).not.toThrow();
     provenanceRepo.completeRetrievalRun(db, ownerRunId, "success");
     const ownerAssistant = conversationRepo.addMessage(ownerLaterConversation.id, "assistant", "Donnée privée.");
-    expect(provenanceRepo.linkAssistantResponse(db, ownerAssistant.id, ownerRunId)[0])
+    expect(provenanceRepo.linkAssistantResponse(db, ownerAssistant.id, ownerRunId, new Set([chunkId]))[0])
       .toMatchObject({ documentId: registered.documentId, title: "owner.txt" });
 
     const otherMessage = conversationRepo.addMessage(otherConversation.id, "user", "Question");
@@ -594,8 +594,8 @@ describe("RAG provenance foundation", () => {
     }]);
     provenanceRepo.completeRetrievalRun(db, runId, "success");
     const assistant = conversationRepo.addMessage(conversation.id, "assistant", "Source historique valide.");
-    const first = provenanceRepo.linkAssistantResponse(db, assistant.id, runId);
-    const second = provenanceRepo.linkAssistantResponse(db, assistant.id, runId);
+    const first = provenanceRepo.linkAssistantResponse(db, assistant.id, runId, new Set([chunkId]));
+    const second = provenanceRepo.linkAssistantResponse(db, assistant.id, runId, new Set([chunkId]));
     expect(first).toHaveLength(1);
     expect(second).toHaveLength(1);
     expect(db.prepare(

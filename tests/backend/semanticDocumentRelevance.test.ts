@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AIProvider, CompletionRequest, StreamChunk } from "../../backend/src/ai/AIProvider.js";
-import { findSemanticallyRelevantChunkIds } from "../../backend/src/ai/semanticDocumentRelevance.js";
+import { clearSemanticRelevanceCacheForTests, findSemanticallyRelevantChunkIds, withSemanticRelevanceDeadline } from "../../backend/src/ai/semanticDocumentRelevance.js";
+import { beforeEach } from "vitest";
 import type { RetrievedChunkCandidate } from "../../backend/src/ai/documentRetrieval.js";
 
 const candidates = [
@@ -26,6 +27,31 @@ function answer(text: string, finishReason = "stop"): StreamChunk[] {
 }
 
 describe("semantic document relevance structured responses", () => {
+  beforeEach(() => {
+    clearSemanticRelevanceCacheForTests();
+  });
+
+  it("returns a cached result for repeated equivalent evaluation", async () => {
+    const provider = mockProvider("gemini", [answer('{"relevantIds":["chunk-1"]}')]);
+    const first = await findSemanticallyRelevantChunkIds(provider, "test-model", "question", [], candidates);
+    const second = await findSemanticallyRelevantChunkIds(provider, "test-model", "question", [], candidates);
+    expect(first).toEqual(new Set(["chunk-1"]));
+    expect(second).toEqual(new Set(["chunk-1"]));
+    expect(provider.streamCompletion).toHaveBeenCalledOnce();
+  });
+  it("aborts a stalled semantic gate at its deadline", async () => {
+    let aborted = false;
+    const startedAt = performance.now();
+    await expect(withSemanticRelevanceDeadline((signal) => new Promise<never>((_resolve, reject) => {
+      signal.addEventListener("abort", () => {
+        aborted = true;
+        reject(signal.reason);
+      }, { once: true });
+    }), 25)).rejects.toThrow("Semantic relevance check timed out.");
+    expect(aborted).toBe(true);
+    expect(performance.now() - startedAt).toBeLessThan(500);
+  });
+
   it.each(["gemini", "groq"] as const)("accepts strict candidate IDs from %s", async (id) => {
     const provider = mockProvider(id, [answer('{"relevantIds":["chunk-1"]}')]);
     await expect(findSemanticallyRelevantChunkIds(provider, "test-model", "question", [], candidates))

@@ -462,11 +462,13 @@ export const provenanceRepo = {
     database: Database.Database,
     assistantMessageId: string,
     runId: string,
+    citedChunkIds: ReadonlySet<string>,
   ): PublicCitation[] {
     const transaction = database.transaction(() => {
       const candidates = database.prepare(
         `SELECT rc.id AS candidateId,
                 rc.document_version_id AS documentVersionId,
+                rc.document_chunk_id AS chunkId,
                 rc.excerpt_hash AS excerptHash,
                 rc.title_snapshot AS title,
                 rc.ordinal_snapshot AS passageIndex,
@@ -489,6 +491,7 @@ export const provenanceRepo = {
       ).all(runId) as Array<{
         candidateId: string;
         documentVersionId: string | null;
+        chunkId: string;
         excerptHash: string | null;
         title: string | null;
         passageIndex: number | null;
@@ -508,6 +511,7 @@ export const provenanceRepo = {
       const publicCitations: PublicCitation[] = [];
 
       for (const candidate of candidates) {
+        if (!citedChunkIds.has(candidate.chunkId)) continue;
         if (!candidate.documentVersionId || !candidate.documentId || !candidate.passageId || !candidate.title) continue;
         const trustStatus =
           candidate.documentStatus === "verified" || candidate.versionStatus === "verified"

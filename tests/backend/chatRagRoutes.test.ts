@@ -2,6 +2,7 @@ import cookieParser from "cookie-parser";
 import express from "express";
 import jwt from "jsonwebtoken";
 import type { AddressInfo } from "node:net";
+import { performance } from "node:perf_hooks";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -260,6 +261,7 @@ describe("chat RAG route", () => {
       selected: [chunk],
       transmitted: [chunk],
     });
+    generatedResponse = '[SOURCE: "citation-source.txt" — passage 1] La sauvegarde est quotidienne.';
 
     const { body } = await postChat();
     const events = parseEvents(body);
@@ -295,6 +297,82 @@ describe("chat RAG route", () => {
       transmitted: 1,
     });
     expect(attachment?.text).toContain(snapshot.excerpt_snapshot);
+  });
+
+  it("does not create a public citation for a transmitted passage the answer does not cite", async () => {
+    const chunk = createPersistedRetrievalChunk(
+      "unused-source.txt",
+      "Le contrat prévoit un préavis de trente jours.",
+    );
+    mocks.retrieveDocumentChunks.mockReturnValue([chunk]);
+    semanticRelevantIds = [chunk.id];
+    generatedResponse = "Le document prévoit un délai de trente jours.";
+
+    const { body } = await postChat(conversationId, "Quel est le délai prévu ?");
+    const run = db.prepare(
+      "SELECT id FROM response_retrieval_runs WHERE conversation_id = ? ORDER BY rowid DESC LIMIT 1",
+    ).get(conversationId) as { id: string };
+    const assistant = conversationRepo.getMessages(conversationId).find((item) => item.role === "assistant");
+
+    expect(capturedRequests[0].messages.flatMap((entry) => entry.attachments ?? []))
+      .toContainEqual(expect.objectContaining({ name: "Extraits documentaires TERANGA" }));
+    expect(body).not.toContain('"type":"citations"');
+    expect(assistant).toBeDefined();
+    expect(provenanceRepo.getPublicCitations(db, assistant!.id)).toEqual([]);
+    expect(db.prepare(
+      "SELECT COUNT(*) AS count FROM retrieval_candidates WHERE retrieval_run_id = ? AND transmitted = 1",
+    ).get(run.id)).toEqual({ count: 1 });
+  });
+
+  it("uses only the relevant Indonesian business passage among mixed documents", async () => {
+    const math = createPersistedRetrievalChunk(
+      "mathematiques.txt",
+      "Exercice : calculer l'aire d'un rectangle de longueur 8 et de largeur 3.",
+    );
+    const physics = createPersistedRetrievalChunk(
+      "physique.txt",
+      "Devoir de physique : étudier la vitesse, la force et l'accélération d'un mobile.",
+    );
+    const unrelated = createPersistedRetrievalChunk(
+      "roman.txt",
+      "Un récit familial situé dans un village au bord d'une rivière.",
+    );
+    const market = createPersistedRetrievalChunk(
+      "marche-indonesien.txt",
+      "En Indonésie, une petite entreprise peut tester un service de collecte et de vente directe des récoltes auprès des restaurants locaux. Valider la demande et les coûts auprès des producteurs avant d'investir.",
+    );
+    const query = "Donne-moi une idée de business en Indonésie.";
+    mocks.retrieveDocumentChunks.mockReturnValue([math, physics, unrelated, market]);
+    semanticRelevantIds = [market.id];
+    generatedResponse = '[SOURCE: "marche-indonesien.txt" — passage 1] Tester une collecte des récoltes avec quelques producteurs et restaurants locaux.';
+
+    const { body } = await postChat(conversationId, query);
+    const generation = capturedRequests[0];
+    const attachment = generation.messages.flatMap((entry) => entry.attachments ?? [])
+      .find((entry) => entry.name === "Extraits documentaires TERANGA");
+    const citationEvent = parseEvents(body).find((event) => event.type === "citations");
+    const citations = citationEvent?.citations as Array<Record<string, unknown>> | undefined;
+
+    expect(semanticRequests).toHaveLength(1);
+    expect(JSON.parse(semanticRequests[0].messages[0].content).latestUserMessage).toBe(query);
+    expect(attachment?.text).toContain("collecte et de vente directe des récoltes");
+    expect(attachment?.text).not.toContain("calculer l'aire");
+    expect(attachment?.text).not.toContain("accélération");
+    expect(attachment?.text).not.toContain("récit familial");
+    expect(citations).toHaveLength(1);
+    expect(citations?.[0]).toMatchObject({ title: "marche-indonesien.txt", passageIndex: 0 });
+  });
+
+  it("does not map an ambiguous source label to multiple documents", async () => {
+    const first = createPersistedRetrievalChunk("same-name.txt", "Premier passage pertinent.");
+    const second = createPersistedRetrievalChunk("same-name.txt", "Deuxième passage pertinent.");
+    mocks.retrieveDocumentChunks.mockReturnValue([first, second]);
+    semanticRelevantIds = [first.id, second.id];
+    generatedResponse = '[SOURCE: "same-name.txt" — passage 1]';
+
+    const { body } = await postChat();
+
+    expect(body).not.toContain('"type":"citations"');
   });
 
   it("passes retrieved passages with their source labels to the model", async () => {
@@ -374,7 +452,7 @@ describe("chat RAG route", () => {
     });
   });
 
-  it("reports semantic relevance provider failures and falls back to the lexical retrieval", async () => {
+  it("fails closed when semantic relevance verification is unavailable", async () => {
     const chunk = createPersistedRetrievalChunk(
       "devoir.txt",
       "Devoir mathématique avec calculatrice et exercices de calcul.",
@@ -409,28 +487,35 @@ describe("chat RAG route", () => {
       const notice = events.find((event) => event.type === "notice");
       const diagnostics = logError.mock.calls.map(([record]) => JSON.parse(record as string));
 
-      expect(notice).toMatchObject({ level: "warning" });
+      expect(notice).toMatchObject({
+        type: "notice",
+        level: "warning",
+        code: "semantic_gate_unavailable",
+        correlationId: expect.any(String),
+      });
       expect(capturedRequests[0].messages.flatMap((entry) => entry.attachments ?? []))
-        .toContainEqual(expect.objectContaining({ name: "Extraits documentaires TERANGA" }));
-      expect(notice?.message).toContain("recherche lexicale classique");
+        .not.toContainEqual(expect.objectContaining({ name: "Extraits documentaires TERANGA" }));
+      expect(events.some((event) => event.type === "citations")).toBe(false);
+      expect(notice?.message).toContain("aucun document de la base ne sera transmis ni cité");
       expect(body).not.toContain("provider quota unavailable");
       expect(diagnostics).toContainEqual(expect.objectContaining({
         category: "retrieval",
         provider: "gemini",
         status: 429,
         errorCategory: "rate_limit",
-        correlationId: "semantic-rate-limit",
+        correlationId: notice?.correlationId,
+        providerCorrelationId: "semantic-rate-limit",
       }));
       const retrieval = db.prepare("SELECT status, ranker_name AS rankerName FROM response_retrieval_runs WHERE conversation_id = ? ORDER BY rowid DESC LIMIT 1").get(conversationId);
-      expect(retrieval).toEqual({ status: "success", rankerName: "bm25-lexical" });
-      const fallbackCandidate = db.prepare("SELECT rc.transmitted, rc.selection_reason AS selectionReason FROM retrieval_candidates rc JOIN response_retrieval_runs rr ON rr.id = rc.retrieval_run_id WHERE rr.conversation_id = ? AND rc.document_chunk_id = ? ORDER BY rr.rowid DESC LIMIT 1").get(conversationId, chunk.id);
-      expect(fallbackCandidate).toEqual({ transmitted: 1, selectionReason: "character_budget" });
+      expect(retrieval).toEqual({ status: "unavailable", rankerName: "bm25-lexical" });
+      const rejectedCandidate = db.prepare("SELECT rc.transmitted, rc.selection_reason AS selectionReason FROM retrieval_candidates rc JOIN response_retrieval_runs rr ON rr.id = rc.retrieval_run_id WHERE rr.conversation_id = ? AND rc.document_chunk_id = ? ORDER BY rr.rowid DESC LIMIT 1").get(conversationId, chunk.id);
+      expect(rejectedCandidate).toEqual({ transmitted: 0, selectionReason: "no_selection" });
     } finally {
       logError.mockRestore();
     }
   });
 
-  it("recovers once from invalid semantic JSON and preserves lexical passages and provenance", async () => {
+  it("records semantic format failure and does not transmit unverified lexical passages", async () => {
     const chunk = createPersistedRetrievalChunk("contrat.txt", "Le préavis de résiliation est de trente jours.");
     mocks.retrieveDocumentChunks.mockReturnValue([chunk]);
     mocks.streamCompletion.mockImplementation(async function* (request: CompletionRequest) {
@@ -455,14 +540,14 @@ describe("chat RAG route", () => {
 
       expect(semanticRequests).toHaveLength(2);
       expect(semanticRequests[1].systemPrompt).toContain("FORMAT RECOVERY");
-      expect(notice).toMatchObject({ level: "warning" });
+      expect(notice).toMatchObject({ level: "warning", code: "semantic_gate_unavailable" });
       expect(capturedRequests[0].messages.flatMap((entry) => entry.attachments ?? []))
-        .toContainEqual(expect.objectContaining({ name: "Extraits documentaires TERANGA" }));
-      expect(candidate).toEqual({ transmitted: 1, selectionReason: "character_budget", rankerName: "bm25-lexical" });
+        .not.toContainEqual(expect.objectContaining({ name: "Extraits documentaires TERANGA" }));
+      expect(candidate).toEqual({ transmitted: 0, selectionReason: "no_selection", rankerName: "bm25-lexical" });
       expect(diagnostics).toContainEqual(expect.objectContaining({ category: "retrieval", message: expect.stringContaining("invalid_json") }));
       expect(body).not.toContain("voici les informations pertinentes");
       expect(logWarn.mock.calls.some(([record]) => String(record).includes("semantic_relevance_format_retry"))).toBe(true);
-      expect(events.some((event) => event.type === "citations")).toBe(true);
+      expect(events.some((event) => event.type === "citations")).toBe(false);
       expect(terminalEvents(events).map((event) => event.type)).toEqual(["done"]);
     } finally {
       logError.mockRestore();
@@ -478,6 +563,7 @@ describe("chat RAG route", () => {
     const query = "Résume le devoir de mathématiques.";
     mocks.retrieveDocumentChunks.mockReturnValue([chunk]);
     semanticRelevantIds = [chunk.id];
+    generatedResponse = '[SOURCE: "devoir-mathematiques.txt" — passage 1] Le document présente un exercice de résolution d’équations.';
 
     const { body } = await postChat(conversationId, query);
     const generation = capturedRequests[0];
@@ -582,7 +668,7 @@ describe("chat RAG route", () => {
     const events = parseEvents(body);
     const notice = events.find((event) => event.type === "notice");
 
-    expect(notice).toMatchObject({ level: "info" });
+    expect(notice).toMatchObject({ level: "info", code: "no_relevant_passages" });
     expect(notice?.message).toContain("Aucun passage documentaire pertinent");
     expect(events.some((event) => event.type === "delta")).toBe(true);
     expect(terminalEvents(events).map((event) => event.type)).toEqual(["done"]);
@@ -593,9 +679,9 @@ describe("chat RAG route", () => {
   });
 
   it("reports retrieval failure safely and keeps streaming without attaching or attributing a source", async () => {
-    const internalError = "C:\\private\\teranga\\secret.sqlite: provider credential failure";
+    const internalError = "no_such_retrieval_column";
     mocks.retrieveDocumentChunks.mockImplementation(() => {
-      throw new Error(internalError);
+      return db.prepare("SELECT no_such_retrieval_column FROM document_chunks").all();
     });
     const logError = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
@@ -604,8 +690,8 @@ describe("chat RAG route", () => {
       const events = parseEvents(body);
       const notice = events.find((event) => event.type === "notice");
 
-      expect(notice).toMatchObject({ level: "warning" });
-      expect(notice?.message).toContain("La recherche documentaire n'a pas pu être effectuée");
+      expect(notice).toMatchObject({ level: "warning", code: "retrieval_unavailable" });
+      expect(notice?.message).toContain("aucune source issue de la base ne sera transmise ni citée");
       expect(body).not.toContain(internalError);
       expect(events.some((event) => event.type === "delta")).toBe(true);
       expect(events.some((event) => event.type === "done")).toBe(true);
@@ -617,10 +703,64 @@ describe("chat RAG route", () => {
       const logRecord = JSON.parse(logError.mock.calls[0][0] as string);
       expect(logRecord).toMatchObject({ category: "retrieval", errorType: "Error" });
       expect(logRecord.correlationId).toEqual(expect.any(String));
-      expect(JSON.stringify(logRecord)).not.toContain(internalError);
+      expect(notice?.correlationId).toBe(logRecord.correlationId);
+      expect(logRecord.message).toBe("no such column: no_such_retrieval_column");
     } finally {
       logError.mockRestore();
     }
+  });
+
+  it("sets answer-quality instructions for financial arithmetic and recent facts", async () => {
+    mocks.retrieveDocumentChunks.mockReturnValue([]);
+
+    await postChat(conversationId, "Estime un budget et des revenus pour une petite activité en Indonésie, avec des données récentes.");
+
+    const prompt = capturedRequests[0].systemPrompt;
+    expect(prompt).toContain("hypothèses et unités");
+    expect(prompt).toContain("vérifie la cohérence arithmétique");
+    expect(prompt).toContain("scénario estimatif");
+    expect(prompt).toContain("n'a pas de recherche Web en temps réel");
+    expect(prompt).toContain("ne prétends pas avoir recherché ou vérifié une information récente");
+  });
+
+  it("injects the deterministic commission result without presenting it as profit", async () => {
+    mocks.retrieveDocumentChunks.mockReturnValue([]);
+
+    await postChat(conversationId, "500 000 utilisateurs, 5 transactions par mois, 50 000 IDR par transaction, commission 15 %");
+
+    const prompt = capturedRequests[0].systemPrompt;
+    expect(prompt).toContain("18750000000 IDR");
+    expect(prompt).toContain("chiffre d'affaires, pas bénéfice");
+    expect(prompt).toContain("Les coûts, la marge et le bénéfice restent inconnus");
+    expect(prompt).toContain("sans validation commerciale");
+    expect(prompt).toContain("225000000000 IDR, scénario hypothétique");
+  });
+
+  it.each([
+    ["commission 150 %", "500 utilisateurs, 5 transactions par mois, 50 000 IDR par transaction, commission 150 %"],
+    ["missing required inputs", "500 utilisateurs, 50 000 IDR par transaction, commission 15 %"],
+    ["NaN input", "NaN utilisateurs, 5 transactions par mois, 50 000 IDR par transaction, commission 15 %"],
+    ["Infinity input", "Infinity utilisateurs, 5 transactions par mois, 50 000 IDR par transaction, commission 15 %"],
+    ["negative assumptions", "-500 utilisateurs, 5 transactions par mois, 50 000 IDR par transaction, commission 15 %"],
+  ] as const)("does not inject a verified calculation for %s", async (_caseName, message) => {
+    mocks.retrieveDocumentChunks.mockReturnValue([]);
+
+    await postChat(conversationId, message);
+
+    const prompt = capturedRequests[0].systemPrompt;
+    expect(prompt).not.toContain("CALCUL VÉRIFIÉ PAR LE MOTEUR DÉTERMINISTE");
+    expect(prompt).not.toContain("undefined");
+    expect(prompt).not.toContain("Infinity");
+    expect(prompt).not.toContain("NaN");
+  });
+
+  it("provides deterministic results for an explicit arithmetic expression", async () => {
+    mocks.retrieveDocumentChunks.mockReturnValue([]);
+
+    await postChat(conversationId, "Vérifie ce calcul : (1 200 + 300) × 2");
+
+    expect(capturedRequests[0].systemPrompt).toContain("(1 200 + 300) × 2 = 3000");
+    expect(capturedRequests[0].systemPrompt).toContain("ne valide pas les hypothèses ni les données d'entrée");
   });
 
   it.each(["gemini", "anthropic"] as const)(
@@ -664,7 +804,7 @@ describe("chat RAG route", () => {
         expect(JSON.stringify(logRecord)).not.toContain(fakeGroqKey);
         expect(JSON.stringify(logRecord)).not.toContain(fakeToken);
         expect(JSON.stringify(logRecord)).not.toContain(fakeStack);
-        expect(events.some((event) => event.type === "delta")).toBe(false);
+      expect(events.some((event) => event.type === "delta")).toBe(false);
       } finally {
         logError.mockRestore();
       }
@@ -732,6 +872,99 @@ describe("chat RAG route", () => {
 
     expect(terminalEvents(events).map((event) => event.type)).toEqual(["cancelled"]);
     expect(events.some((event) => event.type === "done")).toBe(false);
+    expect(events.some((event) => event.type === "delta")).toBe(true);
+    expect(conversationRepo.getMessages(conversationId).filter((entry) => entry.role === "assistant")).toHaveLength(0);
+  });
+
+  it("streams provider chunks before completion and replaces them with validated text", async () => {
+    let markBuffered!: () => void;
+    let releaseGeneration!: () => void;
+    const buffered = new Promise<void>((resolve) => { markBuffered = resolve; });
+    const release = new Promise<void>((resolve) => { releaseGeneration = resolve; });
+    mocks.retrieveDocumentChunks.mockReturnValue([]);
+    mocks.streamCompletion.mockImplementation(async function* () {
+      yield { type: "delta", text: "Le revenu mensuel de commission est de " };
+      markBuffered();
+      await release;
+      yield { type: "delta", text: "19 000 000 000 IDR." };
+      yield { type: "done", finishReason: "stop" };
+    });
+
+    const responsePromise = fetch(`${baseUrl}/api/chat`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ conversationId, message: "500 000 utilisateurs, 5 transactions par mois, 50 000 IDR par transaction, commission 15 %" }),
+    });
+    const response = await responsePromise;
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let received = "";
+    while (!received.includes('"type":"delta"')) {
+      const next = await reader.read();
+      if (next.done) break;
+      received += decoder.decode(next.value);
+    }
+    await buffered;
+    expect(received).toContain("Le revenu mensuel de commission est de ");
+
+    releaseGeneration();
+    while (!received.includes('"type":"done"')) {
+      const next = await reader.read();
+      if (next.done) break;
+      received += decoder.decode(next.value);
+    }
+    const events = parseEvents(received);
+    const streamedText = events.filter((event) => event.type === "delta").map((event) => event.text).join("");
+    const replacement = events.find((event) => event.type === "replace");
+    expect(streamedText).toContain("19 000 000 000 IDR");
+    expect(replacement?.text).toContain("18 750 000 000 IDR");
+    expect(replacement?.text).not.toContain("19 000 000 000 IDR");
+    expect(events.at(-1)).toMatchObject({ type: "done", validationStatus: "corrected", timing: {
+      contextPreparationMs: expect.any(Number),
+      timeToFirstTokenMs: expect.any(Number),
+      generationMs: expect.any(Number),
+      validationMs: expect.any(Number),
+      totalMs: expect.any(Number),
+    } });
+    expect(events.at(-1)?.type).toBe("done");
+    await reader.cancel().catch(() => undefined);
+  });
+
+  it("reports reproducible preparation and TTFT timings with a delayed mock provider", async () => {
+    mocks.retrieveDocumentChunks.mockReturnValue([]);
+    mocks.streamCompletion.mockImplementation(async function* (request: CompletionRequest) {
+      capturedRequests.push(request);
+      await new Promise((resolve) => setTimeout(resolve, 35));
+      yield { type: "delta", text: "Réponse du fournisseur simulé." };
+      await new Promise((resolve) => setTimeout(resolve, 12));
+      yield { type: "done", finishReason: "stop" };
+    });
+    const timingLog = vi.spyOn(console, "info").mockImplementation(() => undefined);
+
+    try {
+      const startedAt = performance.now();
+      const { body } = await postChat();
+      const elapsedMs = performance.now() - startedAt;
+      const events = parseEvents(body);
+      const done = events.find((event) => event.type === "done");
+      const timing = done?.timing as Record<string, number | string | null>;
+      const log = JSON.parse(timingLog.mock.calls.find(([value]) => String(value).includes('"category":"chat_timing"'))?.[0] as string);
+
+      expect(capturedRequests).toHaveLength(1);
+      expect(timing.timeToFirstTokenMs).toBeGreaterThanOrEqual(25);
+      expect(timing.providerWaitMs).toBeGreaterThanOrEqual(25);
+      expect(timing.generationMs).toBeGreaterThanOrEqual(35);
+      expect(timing.contextPreparationMs).toBeGreaterThanOrEqual(0);
+      expect(timing.totalMs).toBeGreaterThanOrEqual(timing.timeToFirstTokenMs as number);
+      expect(elapsedMs).toBeGreaterThanOrEqual(timing.timeToFirstTokenMs as number);
+      expect(log).toMatchObject({
+        category: "chat_timing",
+        correlationId: done?.timing && (done.timing as { correlationId: string }).correlationId,
+        outcome: "done",
+      });
+    } finally {
+      timingLog.mockRestore();
+    }
   });
 
   it("persists usage with the provider columns added by migration 010", async () => {
@@ -834,9 +1067,12 @@ describe("chat RAG route", () => {
 
   it("logs a client disconnect once and aborts the provider stream", async () => {
     let providerSignal: AbortSignal | undefined;
+    let markProviderStarted!: () => void;
+    const providerStarted = new Promise<void>((resolve) => { markProviderStarted = resolve; });
     mocks.retrieveDocumentChunks.mockReturnValue([]);
     mocks.streamCompletion.mockImplementation(async function* (request: CompletionRequest) {
       providerSignal = request.signal;
+      markProviderStarted();
       yield { type: "delta", text: "Début de réponse." };
       if (request.signal?.aborted) {
         throw Object.assign(new Error("client disconnected"), { name: "AbortError" });
@@ -859,15 +1095,9 @@ describe("chat RAG route", () => {
         body: JSON.stringify({ conversationId, message: "Question de test" }),
         signal: requestController.signal,
       });
-      const reader = response.body!.getReader();
-      let firstChunk = "";
-      while (!firstChunk.includes('"type":"delta"')) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        firstChunk += new TextDecoder().decode(value);
-      }
+      await providerStarted;
       requestController.abort();
-      await reader.cancel().catch(() => undefined);
+      await response.body?.cancel().catch(() => undefined);
       for (let attempt = 0; attempt < 100 && !providerSignal?.aborted; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }

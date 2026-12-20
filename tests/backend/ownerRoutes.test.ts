@@ -60,6 +60,37 @@ describe("owner API routes", () => {
     expect(payload.sectionErrors).toEqual({});
   });
 
+  it("keeps request validation errors out of provider availability metrics", async () => {
+    const invalidRequestId = crypto.randomUUID();
+    const providerConfigId = crypto.randomUUID();
+    const insertEvent = db.prepare(`INSERT INTO provider_events
+      (id, provider_id, outcome, category, status_code, error_message, occurred_at)
+      VALUES (?, 'openrouter', 'failure', ?, 400, ?, ?)`);
+
+    try {
+      insertEvent.run(invalidRequestId, "invalid_request", "User request rejected.", "2999-01-01 00:00:00");
+      insertEvent.run(providerConfigId, "configuration", "Provider catalog configuration rejected.", "2999-01-01 00:00:01");
+
+      const response = await get("/dashboard");
+      const payload = await response.json();
+      const openRouter = payload.system.providers.find((provider: { id: string }) => provider.id === "openrouter");
+      const openRouterErrors = payload.recentErrors.filter((error: { type: string; label: string }) =>
+        error.type === "provider" && error.label.startsWith("openrouter · "),
+      );
+
+      expect(response.status).toBe(200);
+      expect(openRouter.lastError).toMatchObject({
+        category: "configuration",
+        statusCode: 400,
+        message: "Provider catalog configuration rejected.",
+      });
+      expect(openRouterErrors).toContainEqual(expect.objectContaining({ label: "openrouter · configuration" }));
+      expect(openRouterErrors).not.toContainEqual(expect.objectContaining({ label: "openrouter · invalid_request" }));
+    } finally {
+      db.prepare("DELETE FROM provider_events WHERE id IN (?, ?)").run(invalidRequestId, providerConfigId);
+    }
+  });
+
   it("serves /users independently", async () => {
     const response = await get("/users?q=Test%20Owner");
     const payload = await response.json();

@@ -13,7 +13,11 @@ export interface ChatMessage {
 
 export type ProviderErrorCategory =
   | "authentication"
+  | "configuration"
+  | "dns"
+  | "tls"
   | "rate_limit"
+  | "not_found"
   | "invalid_request"
   | "upstream"
   | "network"
@@ -45,7 +49,8 @@ export interface ProviderQuotaMetadata {
   neuronsUsed?: number;
 }
 
-export type StreamChunk =
+export type StreamChunk = (
+  | { type: "connected" }
   | { type: "delta"; text: string }
   | {
       type: "done";
@@ -55,7 +60,10 @@ export type StreamChunk =
     }
   | { type: "error"; error: ProviderStreamError }
   | { type: "cancelled"; finishReason?: string }
-  | { type: "interrupted" };
+  | { type: "interrupted" }
+) & { modelId?: string };
+
+export type OpenRouterTask = "general" | "reasoning" | "programming" | "documents" | "vision" | "tools";
 
 export interface CompletionRequest {
   model: string;
@@ -64,12 +72,14 @@ export interface CompletionRequest {
   maxTokens?: number;
   signal?: AbortSignal;
   correlationId?: string;
+  openRouterTask?: OpenRouterTask;
 }
 
 export interface AIProvider {
   readonly id: string;
   supportsVision(): boolean;
   supportsTools?(): boolean;
+  getModelCandidates?(req: CompletionRequest): Promise<string[]>;
   checkAvailability(signal: AbortSignal): Promise<void>;
   streamCompletion(req: CompletionRequest): AsyncGenerator<StreamChunk>;
 }

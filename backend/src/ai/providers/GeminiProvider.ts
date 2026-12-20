@@ -31,7 +31,7 @@ export class GeminiProvider implements AIProvider {
     );
 
     if (!response.ok) {
-      throw new Error(`Gemini connectivity check failed with HTTP ${response.status}.`);
+      throw Object.assign(new Error(`Gemini model catalog check failed with HTTP ${response.status}.`), { status: response.status });
     }
 
     const payload = await response.json() as { models?: unknown[] };
@@ -98,6 +98,7 @@ export class GeminiProvider implements AIProvider {
       });
 
       phase = "stream";
+      yield { type: "connected" };
       for await (const chunk of response) {
         const text = chunk.text;
 

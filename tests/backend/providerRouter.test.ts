@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AIProvider, CompletionRequest, ProviderStreamError, StreamChunk } from "../../backend/src/ai/AIProvider.js";
-import { routeWithFallback, resetProviderCircuitsForTests } from "../../backend/src/ai/providerRouter.js";
+import { getProviderCircuit, routeWithFallback, resetProviderCircuitsForTests } from "../../backend/src/ai/providerRouter.js";
 import { createProviderStreamError } from "../../backend/src/ai/providerErrors.js";
 import { initProviders, listAvailableProviders } from "../../backend/src/ai/registry.js";
 import { SAFE_MODELS } from "../../backend/src/ai/providers/OpenAICompatibleProvider.js";
@@ -39,6 +39,174 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("automatic provider routing", () => {
+  it("times out a slow Gemini attempt and falls back without another Gemini call", async () => {
+    const geminiStream = vi.fn(async function* (): AsyncGenerator<StreamChunk> {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      yield { type: "delta", text: "too late" };
+      yield { type: "done", finishReason: "stop" };
+    });
+    const groqStream = vi.fn(async function* (): AsyncGenerator<StreamChunk> {
+      yield { type: "delta", text: "Groq rapide" };
+      yield { type: "done", finishReason: "stop" };
+    });
+    const events: Array<{ providerId: string; outcome: string; stage?: string; elapsedMs?: number }> = [];
+    const chunks = await collect({
+      gemini: provider("gemini", geminiStream),
+      groq: provider("groq", groqStream),
+    }, {
+      timeouts: { connectMs: 10, firstTokenMs: 10, idleMs: 10 },
+      onEvent: (event) => events.push(event),
+    });
+    expect(chunks.map((item) => item.chunk.type)).toEqual(["delta", "done"]);
+    expect(chunks.at(-1)?.providerId).toBe("groq");
+    expect(geminiStream).toHaveBeenCalledOnce();
+    expect(groqStream).toHaveBeenCalledOnce();
+    expect(events.some((event) => event.providerId === "gemini" && event.outcome === "failure" && event.stage === "failed")).toBe(true);
+  });
+
+  it("falls back immediately on Gemini 429 and records quota metadata", async () => {
+    const events: Array<{ providerId: string; outcome: string; error?: ProviderStreamError }> = [];
+    const chunks = await collect({
+      gemini: provider("gemini", failure("gemini", 429)),
+      groq: provider("groq", success("Groq")),
+    }, { onEvent: (event) => events.push(event) });
+    expect(events.some((event) => event.providerId === "gemini" && event.error?.category === "rate_limit")).toBe(true);
+    expect(events.some((event) => event.providerId === "groq" && event.stage === "fallback_triggered")).toBe(true);
+    expect(chunks.at(-1)?.providerId).toBe("groq");
+  });
+
+  it("falls back on Gemini 500 and then stops after one attempt per provider", async () => {
+    const geminiStream = vi.fn(failure("gemini", 500));
+    const groqStream = vi.fn(async function* (): AsyncGenerator<StreamChunk> {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      yield { type: "delta", text: "Groq" };
+      yield { type: "done", finishReason: "stop" };
+    });
+    const chunks = await collect({
+      gemini: provider("gemini", geminiStream),
+      groq: provider("groq", groqStream),
+    });
+    expect(geminiStream).toHaveBeenCalledOnce();
+    expect(groqStream).toHaveBeenCalledOnce();
+    expect(chunks.at(-1)?.providerId).toBe("groq");
+    expect(getProviderCircuit("gemini").state).toBe("open");
+  });
+
+  it.each(["error chunk", "thrown exception"] as const)(
+    "does not open the shared Gemini circuit for an invalid request returned as a %s",
+    async (failureMode) => {
+      let geminiAttempts = 0;
+      const geminiStream = async function* (): AsyncGenerator<StreamChunk> {
+        geminiAttempts += 1;
+        if (geminiAttempts === 1) {
+          const error = createProviderStreamError(
+            "gemini",
+            Object.assign(new Error("HTTP 400"), { status: 400 }),
+            "request",
+          );
+          if (failureMode === "thrown exception") throw error;
+          yield { type: "error", error };
+          return;
+        }
+        yield { type: "delta", text: "Gemini remains available" };
+        yield { type: "done", finishReason: "stop" };
+      };
+      const groqStream = vi.fn(success("Groq"));
+      const events: Array<{ providerId: string; outcome: string; error?: ProviderStreamError }> = [];
+      const providers = {
+        gemini: provider("gemini", geminiStream),
+        groq: provider("groq", groqStream),
+      };
+
+      const invalidRequest = await collect(providers, {
+        onEvent: (event) => events.push(event),
+      });
+
+      expect(invalidRequest.at(-1)?.chunk).toMatchObject({
+        type: "error",
+        error: { category: "invalid_request" },
+      });
+      expect(getProviderCircuit("gemini")).toMatchObject({ state: "closed", failures: 0 });
+      expect(db.prepare("SELECT 1 FROM provider_circuits WHERE provider_id = 'gemini'").get()).toBeUndefined();
+      expect(events.some((event) => event.outcome === "failure" && event.error?.category === "invalid_request")).toBe(true);
+      expect(events.some((event) => event.outcome === "circuit_open")).toBe(false);
+
+      const nextUserRequest = await collect(providers);
+      expect(nextUserRequest.map((item) => item.providerId)).toEqual(["gemini", "gemini"]);
+      expect(geminiAttempts).toBe(2);
+      expect(groqStream).not.toHaveBeenCalled();
+    },
+  );
+
+  it("treats a 4xx availability-probe failure as provider configuration and opens the circuit", async () => {
+    let now = 10_000;
+    await collect({
+      gemini: provider("gemini", failure("gemini", 429)),
+      groq: provider("groq", success("Groq")),
+    }, { now: () => now });
+
+    now += 30_001;
+    const probe = vi.fn(async () => {
+      throw Object.assign(new Error("HTTP 400"), { status: 400 });
+    });
+    const geminiStream = vi.fn(success("Gemini should not start"));
+    const events: Array<{ providerId: string; outcome: string; error?: ProviderStreamError }> = [];
+    const chunks = await collect({
+      gemini: provider("gemini", geminiStream, probe),
+      groq: provider("groq", success("Groq fallback")),
+    }, {
+      now: () => now,
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(probe).toHaveBeenCalledOnce();
+    expect(geminiStream).not.toHaveBeenCalled();
+    expect(chunks[0]?.providerId).toBe("groq");
+    expect(getProviderCircuit("gemini", now)).toMatchObject({ state: "open", failures: 2 });
+    expect(events.some((event) => event.outcome === "failure" && event.error?.category === "configuration")).toBe(true);
+    expect(events.some((event) => event.outcome === "circuit_open")).toBe(true);
+  });
+
+  it("treats a 4xx model-catalog failure as provider configuration and falls back", async () => {
+    const geminiStream = vi.fn(success("Gemini should not start"));
+    const gemini: AIProvider = {
+      ...provider("gemini", geminiStream),
+      getModelCandidates: vi.fn(async () => {
+        throw Object.assign(new Error("HTTP 400"), { status: 400 });
+      }),
+    };
+    const events: Array<{ providerId: string; outcome: string; error?: ProviderStreamError }> = [];
+    const chunks = await collect({
+      gemini,
+      groq: provider("groq", success("Groq fallback")),
+    }, { onEvent: (event) => events.push(event) });
+
+    expect(geminiStream).not.toHaveBeenCalled();
+    expect(chunks[0]?.providerId).toBe("groq");
+    expect(getProviderCircuit("gemini")).toMatchObject({ state: "open", failures: 1 });
+    expect(events.some((event) => event.outcome === "failure" && event.error?.category === "configuration")).toBe(true);
+    expect(events.some((event) => event.outcome === "circuit_open")).toBe(true);
+  });
+
+  it("does not start parallel generations when all fallback providers fail", async () => {
+    const streams = {
+      gemini: vi.fn(failure("gemini", 503)),
+      groq: vi.fn(failure("groq", 503)),
+      openrouter: vi.fn(failure("openrouter", 503)),
+      cloudflare: vi.fn(failure("cloudflare", 503)),
+    };
+    const chunks = await collect({
+      gemini: provider("gemini", streams.gemini),
+      groq: provider("groq", streams.groq),
+      openrouter: provider("openrouter", streams.openrouter),
+      cloudflare: provider("cloudflare", streams.cloudflare),
+    });
+    expect(chunks.at(-1)?.chunk.type).toBe("error");
+    expect(streams.gemini).toHaveBeenCalledOnce();
+    expect(streams.groq).toHaveBeenCalledOnce();
+    expect(streams.openrouter).toHaveBeenCalledOnce();
+    expect(streams.cloudflare).toHaveBeenCalledOnce();
+  });
   it("keeps Gemini first when it succeeds", async () => {
     const chunks = await collect({
       gemini: provider("gemini", success("Gemini")),
@@ -54,6 +222,17 @@ describe("automatic provider routing", () => {
       gemini: provider("gemini", failure("gemini", 429)),
       groq: provider("groq", success("Groq")), openrouter: provider("openrouter", success("OR")), cloudflare: provider("cloudflare", success("CF")),
     });
+    expect(chunks.map((item) => item.providerId)).toEqual(["groq", "groq"]);
+  });
+
+  it("falls back after a provider reports that its model was not found", async () => {
+    const events: Array<{ providerId: string; outcome: string; error?: ProviderStreamError }> = [];
+    const chunks = await collect({
+      gemini: provider("gemini", failure("gemini", 404)),
+      groq: provider("groq", success("Groq fallback")),
+    }, { onEvent: (event) => events.push(event) });
+
+    expect(events.some((event) => event.providerId === "gemini" && event.error?.category === "not_found")).toBe(true);
     expect(chunks.map((item) => item.providerId)).toEqual(["groq", "groq"]);
   });
 
@@ -86,6 +265,7 @@ describe("automatic provider routing", () => {
     const recovered = await collect(providers, { now: () => now });
     expect(probe).toHaveBeenCalledOnce();
     expect(recovered.map((item) => item.providerId)).toEqual(["gemini", "gemini"]);
+    expect(getProviderCircuit("gemini", now).state).toBe("closed");
   });
 
   it("skips unconfigured providers and keeps an invalid key out of retry loops", async () => {
@@ -120,7 +300,7 @@ describe("automatic provider routing", () => {
   });
 
   it("does not automatically select a paid model and respects the Cloudflare output cap", async () => {
-    expect(SAFE_MODELS).toEqual({ groq: "openai/gpt-oss-20b", openrouter: "openrouter/free", cloudflare: "@cf/zai-org/glm-4.7-flash" });
+    expect(SAFE_MODELS).toEqual({ groq: "openai/gpt-oss-20b", openrouter: "nvidia/nemotron-3.5-super-vl:free", cloudflare: "@cf/zai-org/glm-4.7-flash" });
     let body: Record<string, unknown> | undefined;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
       body = JSON.parse(String(init.body)) as Record<string, unknown>;

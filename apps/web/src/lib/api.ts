@@ -2,9 +2,20 @@ const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:4000/api";
 const PUBLIC_CHAT_ERROR =
   "TERANGA rencontre momentanément une difficulté pour générer une réponse. Réessaie dans quelques instants.";
 const PUBLIC_RETRIEVAL_NOTICES = {
-  info: "Aucun passage documentaire pertinent n'a été trouvé; aucun extrait RAG ne sera utilisé pour cette réponse.",
-  warning: "La recherche documentaire n'a pas pu être effectuée. Cette réponse peut ne pas tenir compte des documents disponibles.",
+  no_relevant_passages: {
+    level: "info",
+    message: "Aucun passage documentaire pertinent n'a été trouvé; aucun extrait RAG ne sera utilisé pour cette réponse.",
+  },
+  semantic_gate_unavailable: {
+    level: "warning",
+    message: "La pertinence documentaire n'a pas pu être confirmée; aucun document de la base ne sera transmis ni cité pour cette réponse.",
+  },
+  retrieval_unavailable: {
+    level: "warning",
+    message: "La recherche documentaire a échoué; aucune source issue de la base ne sera transmise ni citée pour cette réponse.",
+  },
 } as const;
+type PublicRetrievalNoticeCode = keyof typeof PUBLIC_RETRIEVAL_NOTICES;
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -65,11 +76,12 @@ export interface OwnerDashboard {
     reachableProviderCount: number;
     unavailableProviderCount: number;
     aiCheckedAt: string | null;
-    providers: Array<{ id: string; name: string; configured: boolean; status: "reachable" | "degraded" | "quota_exhausted" | "unavailable" | "not_configured"; checkedAt: string | null; latencyMs: number | null; reason: "timeout" | "connectivity_check_failed" | null; monitoringAvailable: boolean; lastError: { category: string | null; statusCode: number | null; message: string | null; occurredAt: string } | null; lastUsedAt: string | null; fallbackCount: number | null; circuit: { state: "closed" | "open"; openUntil: string | null; failures: number } | null; quota: { limitRequests?: number; remainingRequests?: number; limitTokens?: number; remainingTokens?: number; resetRequests?: string; resetTokens?: string; neuronsUsed?: number } | null }>;
+    providers: Array<{ id: string; name: string; configured: boolean; status: "reachable" | "degraded" | "quota_exhausted" | "unavailable" | "not_configured"; checkedAt: string | null; latencyMs: number | null; reason: "authentication" | "configuration" | "dns" | "tls" | "rate_limit" | "not_found" | "invalid_request" | "upstream" | "network" | "timeout" | "unknown" | null; diagnostic: string | null; statusCode: number | null; errorCode: string | number | null; monitoringAvailable: boolean; lastError: { category: string | null; statusCode: number | null; message: string | null; occurredAt: string } | null; lastUsedAt: string | null; fallbackCount: number | null; circuit: { state: "closed" | "open"; openUntil: string | null; failures: number } | null; quota: { limitRequests?: number; remainingRequests?: number; limitTokens?: number; remainingTokens?: number; resetRequests?: string; resetTokens?: string; neuronsUsed?: number } | null }>;
     lastUsedProvider: string | null;
     lastUsedProviderAvailable: boolean;
     primaryProvider: string;
     cloudflareFreeUsage: { model: string; usedNeurons: number; dailyFreeNeurons: number; applicationCeiling: number; remainingNeurons: number; resetAt: string } | null;
+    openrouterCatalog?: { freeModelCount: number; models: Array<{ id: string; name: string; capabilities: string[]; contextLength: number }>; refreshedAt: string | null; selectedModel: string | null; unavailableReason: string | null };
   };
   stats: {
     users: {
@@ -295,17 +307,30 @@ export function streamChat(
   message: string,
   handlers: {
     onDelta: (text: string) => void;
+    onReplace?: (text: string) => void;
     onDone: () => void;
     onError: (error: string, phase?: "generation" | "persistence") => void;
     onCancelled?: () => void;
     onInterrupted?: (error: string) => void;
-    onNotice?: (notice: { level: "info" | "warning"; message: string }) => void;
+    onNotice?: (notice: {
+      code: PublicRetrievalNoticeCode;
+      level: "info" | "warning";
+      message: string;
+      correlationId?: string;
+    }) => void;
     onCitations?: (citations: Citation[]) => void;
+    onMetrics?: (metrics: {
+      correlationId?: string;
+      clientTimeToFirstTokenMs: number | null;
+      serverTiming: Record<string, unknown>;
+    }) => void;
   },
   editMessageId?: string,
   fileIds?: string[]
 ): AbortController {
   const controller = new AbortController();
+  const clientRequestStartedAt = performance.now();
+  let clientFirstTokenAt: number | undefined;
 
   (async () => {
     let terminalState: "done" | "error" | "cancelled" | "interrupted" | null = null;
@@ -365,11 +390,28 @@ export function streamChat(
             type?: unknown;
             text?: unknown;
             level?: unknown;
+            code?: unknown;
+            correlationId?: unknown;
             citations?: unknown;
             phase?: unknown;
+            timing?: unknown;
           };
-          if (evt.type === "delta" && typeof evt.text === "string") handlers.onDelta(evt.text);
+          if (evt.type === "delta" && typeof evt.text === "string") {
+            clientFirstTokenAt ??= performance.now();
+            handlers.onDelta(evt.text);
+          }
+          else if (evt.type === "replace" && typeof evt.text === "string") handlers.onReplace?.(evt.text);
           else if (evt.type === "done") {
+            if (evt.timing && typeof evt.timing === "object" && !Array.isArray(evt.timing)) {
+              const serverTiming = evt.timing as Record<string, unknown>;
+              handlers.onMetrics?.({
+                ...(typeof serverTiming.correlationId === "string" ? { correlationId: serverTiming.correlationId } : {}),
+                clientTimeToFirstTokenMs: clientFirstTokenAt === undefined
+                  ? null
+                  : clientFirstTokenAt - clientRequestStartedAt,
+                serverTiming,
+              });
+            }
             terminalState = "done";
             handlers.onDone();
           } else if (evt.type === "error") {
@@ -378,12 +420,18 @@ export function streamChat(
           else if (evt.type === "interrupted") finishInterrupted();
           else if (
             evt.type === "notice" &&
-            (evt.level === "info" || evt.level === "warning") &&
-            Object.prototype.hasOwnProperty.call(PUBLIC_RETRIEVAL_NOTICES, evt.level)
+            typeof evt.code === "string" &&
+            Object.prototype.hasOwnProperty.call(PUBLIC_RETRIEVAL_NOTICES, evt.code)
           ) {
+            const code = evt.code as PublicRetrievalNoticeCode;
+            const notice = PUBLIC_RETRIEVAL_NOTICES[code];
             handlers.onNotice?.({
-              level: evt.level,
-              message: PUBLIC_RETRIEVAL_NOTICES[evt.level],
+              code,
+              level: notice.level,
+              message: notice.message,
+              ...(typeof evt.correlationId === "string" && evt.correlationId.length <= 128
+                ? { correlationId: evt.correlationId }
+                : {}),
             });
           }
           else if (

@@ -16,6 +16,33 @@ function mockSseResponse(events: Array<Record<string, unknown>>) {
 }
 
 describe("chat SSE client", () => {
+  it("delivers incremental deltas and a final replacement without duplicating text", async () => {
+    mockSseResponse([
+      { type: "delta", text: "Total : " },
+      { type: "delta", text: "190" },
+      { type: "replace", text: "Total : 187" },
+      { type: "done", timing: { correlationId: "chat-correlation", timeToFirstTokenMs: 42 } },
+    ]);
+    const deltas: string[] = [];
+    const replacements: string[] = [];
+    const timings: Array<{ correlationId?: string; clientTimeToFirstTokenMs: number | null }> = [];
+    let finish!: () => void;
+    const completed = new Promise<void>((resolve) => { finish = resolve; });
+
+    streamChat("conversation", "question", {
+      onDelta: (delta) => deltas.push(delta),
+      onReplace: (text) => replacements.push(text),
+      onMetrics: (metrics) => timings.push(metrics),
+      onDone: finish,
+      onError: () => { throw new Error("Expected a successful stream."); },
+    });
+
+    await completed;
+    expect(deltas).toEqual(["Total : ", "190"]);
+    expect(replacements).toEqual(["Total : 187"]);
+    expect(timings).toMatchObject([{ correlationId: "chat-correlation", clientTimeToFirstTokenMs: expect.any(Number) }]);
+  });
+
   it("replaces provider details with one public error message", async () => {
     mockSseResponse([
       { type: "error", error: "AIzaFakeKey Bearer fake.token.value\nat secret stack" },
@@ -46,16 +73,40 @@ describe("chat SSE client", () => {
     expect(errors.join(" ")).not.toContain("secret stack");
   });
 
-  it("preserves normal deltas and replaces untrusted notice text with a public notice", async () => {
+  it("preserves normal deltas and maps retrieval notice codes to the correct public state", async () => {
     mockSseResponse([
-      { type: "notice", level: "warning", message: "private file path or secret" },
+      {
+        type: "notice",
+        code: "semantic_gate_unavailable",
+        level: "info",
+        message: "private file path or secret",
+        correlationId: "diag-semantic",
+      },
+      {
+        type: "notice",
+        code: "retrieval_unavailable",
+        level: "info",
+        message: "private database error",
+        correlationId: "diag-database",
+      },
+      {
+        type: "notice",
+        code: "no_relevant_passages",
+        level: "warning",
+        message: "untrusted notice text",
+      },
       { type: "delta", text: "Réponse " },
       { type: "delta", text: "normale." },
       { type: "done" },
     ]);
 
     const deltas: string[] = [];
-    const notices: Array<{ level: "info" | "warning"; message: string }> = [];
+    const notices: Array<{
+      code: string;
+      level: "info" | "warning";
+      message: string;
+      correlationId?: string;
+    }> = [];
     let finish!: () => void;
     const completed = new Promise<void>((resolve) => {
       finish = resolve;
@@ -73,11 +124,28 @@ describe("chat SSE client", () => {
     await completed;
 
     expect(deltas.join("")).toBe("Réponse normale.");
-    expect(notices).toEqual([{
-      level: "warning",
-      message: "La recherche documentaire n'a pas pu être effectuée. Cette réponse peut ne pas tenir compte des documents disponibles.",
-    }]);
+    expect(notices).toEqual([
+      {
+        code: "semantic_gate_unavailable",
+        level: "warning",
+        message: "La pertinence documentaire n'a pas pu être confirmée; aucun document de la base ne sera transmis ni cité pour cette réponse.",
+        correlationId: "diag-semantic",
+      },
+      {
+        code: "retrieval_unavailable",
+        level: "warning",
+        message: "La recherche documentaire a échoué; aucune source issue de la base ne sera transmise ni citée pour cette réponse.",
+        correlationId: "diag-database",
+      },
+      {
+        code: "no_relevant_passages",
+        level: "info",
+        message: "Aucun passage documentaire pertinent n'a été trouvé; aucun extrait RAG ne sera utilisé pour cette réponse.",
+      },
+    ]);
     expect(JSON.stringify(notices)).not.toContain("private file path or secret");
+    expect(JSON.stringify(notices)).not.toContain("private database error");
+    expect(JSON.stringify(notices)).not.toContain("untrusted notice text");
   });
 
   it("treats an unexpected EOF as interrupted rather than successful", async () => {

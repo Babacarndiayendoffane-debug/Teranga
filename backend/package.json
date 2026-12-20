@@ -8,7 +8,7 @@
     "build": "tsc -p tsconfig.json && node scripts/copy-migrations.mjs",
     "start": "node dist/server.js",
     "migrate": "npm run build && node dist/db/migrate.js",
-    "backup": "tsx scripts/backup.ts",
+    "backup": "npm run build && node scripts/backup.mjs",
     "restore": "tsx scripts/restore.ts",
     "benchmark:rag": "tsx scripts/rag-benchmark/run.ts",
     "benchmark:rag:review": "tsx scripts/rag-benchmark/review.ts",

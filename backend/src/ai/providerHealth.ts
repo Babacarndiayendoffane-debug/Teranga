@@ -1,4 +1,5 @@
-import type { AIProvider } from "./AIProvider.js";
+import type { AIProvider, ProviderErrorCategory } from "./AIProvider.js";
+import { createProviderStreamError } from "./providerErrors.js";
 
 export type ProviderHealthStatus = "reachable" | "unavailable";
 
@@ -6,7 +7,10 @@ export interface ProviderHealthResult {
   status: ProviderHealthStatus;
   checkedAt: string;
   latencyMs: number;
-  reason: "timeout" | "connectivity_check_failed" | null;
+  reason: ProviderErrorCategory | null;
+  diagnostic: string | null;
+  statusCode: number | null;
+  errorCode: string | number | null;
 }
 
 interface CacheEntry {
@@ -15,7 +19,8 @@ interface CacheEntry {
 }
 
 const CACHE_TTL_MS = 60_000;
-const DEFAULT_TIMEOUT_MS = 4_000;
+const FAILED_CACHE_TTL_MS = 5_000;
+const DEFAULT_TIMEOUT_MS = 10_000;
 const cache = new Map<string, CacheEntry>();
 
 export async function checkProviderHealth(
@@ -33,14 +38,11 @@ export async function checkProviderHealth(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-  let timedOut = false;
-
   try {
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutHandle = setTimeout(() => {
-        timedOut = true;
         controller.abort();
-        reject(new Error("Provider availability check timed out."));
+        reject(Object.assign(new Error("Provider availability check timed out."), { status: 408, code: "ETIMEDOUT" }));
       }, timeoutMs);
     });
 
@@ -54,6 +56,9 @@ export async function checkProviderHealth(
       checkedAt: new Date().toISOString(),
       latencyMs: Date.now() - startedAt,
       reason: null,
+      diagnostic: null,
+      statusCode: null,
+      errorCode: null,
     };
 
     cache.set(provider.id, {
@@ -62,16 +67,20 @@ export async function checkProviderHealth(
     });
 
     return result;
-  } catch {
+  } catch (cause) {
+    const error = createProviderStreamError(provider.id, cause, "request");
     const result: ProviderHealthResult = {
       status: "unavailable",
       checkedAt: new Date().toISOString(),
       latencyMs: Date.now() - startedAt,
-      reason: timedOut ? "timeout" : "connectivity_check_failed",
+      reason: error.category,
+      diagnostic: error.message,
+      statusCode: error.status ?? null,
+      errorCode: error.code ?? null,
     };
 
     cache.set(provider.id, {
-      expiresAt: Date.now() + CACHE_TTL_MS,
+      expiresAt: Date.now() + FAILED_CACHE_TTL_MS,
       result,
     });
 

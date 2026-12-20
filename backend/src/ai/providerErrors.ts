@@ -49,9 +49,25 @@ function getStatus(error: unknown): number | undefined {
     : undefined;
 }
 
+function errorChain(error: unknown): unknown[] {
+  const chain: unknown[] = [];
+  let current = error;
+  for (let depth = 0; current && depth < 8; depth += 1) {
+    chain.push(current);
+    const next = readProperty(current, "cause");
+    if (!next || next === current) break;
+    current = next;
+  }
+  return chain;
+}
+
 function getCode(error: unknown): string | number | undefined {
-  const code = readProperty(error, "code");
-  return typeof code === "string" || typeof code === "number" ? code : undefined;
+  for (const item of errorChain(error)) {
+    const code = readProperty(item, "code");
+    if (typeof code === "number") return code;
+    if (typeof code === "string" && /^[a-z0-9_.-]{1,80}$/i.test(code)) return code;
+  }
+  return undefined;
 }
 
 function classifyProviderError(
@@ -59,20 +75,47 @@ function classifyProviderError(
   code: string | number | undefined,
   error: unknown,
 ): ProviderErrorCategory {
+  const normalizedCode = typeof code === "string" ? code.toUpperCase() : "";
   if (status === 401 || status === 403 || code === "UNAUTHENTICATED" || code === "PERMISSION_DENIED") {
     return "authentication";
   }
+  if (status === 404 || code === "NOT_FOUND" || code === "MODEL_NOT_FOUND") return "not_found";
   if (status === 429 || code === "RESOURCE_EXHAUSTED") return "rate_limit";
-  if (status === 408 || code === "ETIMEDOUT" || code === "TIMEOUT") return "timeout";
+  if (status === 408 || ["ETIMEDOUT", "TIMEOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "ABORT_ERR"].includes(normalizedCode)) return "timeout";
+  if (["ENOTFOUND", "EAI_AGAIN", "ENODATA", "ESERVFAIL"].includes(normalizedCode)) return "dns";
+  if (normalizedCode.startsWith("ERR_TLS") || normalizedCode.startsWith("ERR_SSL") || normalizedCode.startsWith("CERT_") || ["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "SELF_SIGNED_CERT_IN_CHAIN"].includes(normalizedCode)) return "tls";
+  if (["ERR_INVALID_URL", "ERR_MISSING_ARGS", "ERR_INVALID_ARG_TYPE"].includes(normalizedCode)) return "configuration";
   if (status !== undefined && status >= 500) return "upstream";
   if (status !== undefined && status >= 400) return "invalid_request";
   if (
-    error instanceof TypeError ||
-    (typeof code === "string" && /^(ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)/.test(code))
+    error instanceof TypeError || /^(ECONN|EHOST|EACCES|EPIPE|UND_ERR)/.test(normalizedCode)
   ) {
     return "network";
   }
   return "unknown";
+}
+
+function safeDiagnosticMessage(
+  cause: unknown,
+  category: ProviderErrorCategory,
+  status: number | undefined,
+  code: string | number | undefined,
+): string {
+  if (status !== undefined) {
+    if (status === 401) return "API key rejected (HTTP 401).";
+    if (status === 403) return "Provider denied the request (HTTP 403).";
+    if (status === 429) return "Provider rate limit reached (HTTP 429).";
+    if (status >= 500) return `Provider server error (HTTP ${status}).`;
+    return `Provider rejected the request (HTTP ${status}).`;
+  }
+  const codeSuffix = code !== undefined ? ` (${String(code).slice(0, 80)})` : "";
+  if (category === "dns") return `DNS resolution failed${codeSuffix}.`;
+  if (category === "tls") return `TLS connection failed${codeSuffix}.`;
+  if (category === "timeout") return `Provider request timed out${codeSuffix}.`;
+  if (category === "configuration") return `Invalid provider request configuration${codeSuffix}.`;
+  if (category === "network") return `Network connection failed${codeSuffix}.`;
+  const original = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "Provider request failed.";
+  return sanitizeProviderMessage(original);
 }
 
 export function createProviderStreamError(
@@ -97,7 +140,7 @@ export function createProviderStreamError(
       ? { retryAfterMs }
       : {}),
     ...(quota && typeof quota === "object" ? { quota: quota as ProviderStreamError["quota"] } : {}),
-    message: sanitizeProviderMessage(getErrorMessage(cause)),
+    message: safeDiagnosticMessage(cause, classifyProviderError(status, code, cause), status, code),
     cause,
     phase,
     correlationId: correlationId ?? randomUUID(),

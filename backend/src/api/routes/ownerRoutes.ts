@@ -7,6 +7,8 @@ import { checkProviderHealth } from "../../ai/providerHealth.js";
 import { getProviderCircuit } from "../../ai/providerRouter.js";
 import { cloudflareFreeUsage } from "../../ai/providerBudget.js";
 import { sanitizeProviderMessage } from "../../ai/providerErrors.js";
+import { openRouterModelCatalog } from "../../ai/openRouterCatalog.js";
+import { getSelectedOpenRouterModelId } from "../../ai/providers/OpenRouterProvider.js";
 
 export const ownerRoutes = Router();
 function countRows(query: string, ...params: unknown[]): number { return Number((db.prepare(query).get(...params) as { count: number }).count); }
@@ -41,11 +43,11 @@ ownerRoutes.get("/dashboard", requireAuth, requireOwner, async (req: AuthedReque
     const configuredIds = listAvailableProviders();
     const providerHealth = await Promise.all(configuredIds.map(async (id) => {
       try { return { id, name: providerNames[id] ?? id, configured: true, ...await checkProviderHealth(getProvider(id)) }; }
-      catch { return { id, name: providerNames[id] ?? id, configured: true, status: "unavailable" as const, checkedAt: new Date().toISOString(), latencyMs: 0, reason: "connectivity_check_failed" as const }; }
+      catch { return { id, name: providerNames[id] ?? id, configured: true, status: "unavailable" as const, checkedAt: new Date().toISOString(), latencyMs: 0, reason: "unknown" as const, diagnostic: "Provider health check failed before an HTTP result was received.", statusCode: null, errorCode: null }; }
     }));
     const allProviderIds = [...providerOrder, ...configuredIds.filter((id) => !providerOrder.includes(id as typeof providerOrder[number]))];
     const providerMonitoring = readDashboardSection(sectionErrors, "providerMonitoring", () => Object.fromEntries(allProviderIds.map((id) => {
-      const lastEvent = db.prepare("SELECT outcome, category, status_code AS statusCode, error_message AS errorMessage, occurred_at AS occurredAt, quota_json AS quotaJson FROM provider_events WHERE provider_id = ? AND outcome IN ('success', 'failure', 'circuit_open', 'circuit_closed') ORDER BY occurred_at DESC LIMIT 1").get(id) as { outcome: string; category: string | null; statusCode: number | null; errorMessage: string | null; occurredAt: string; quotaJson: string | null } | undefined;
+      const lastEvent = db.prepare("SELECT outcome, category, status_code AS statusCode, error_message AS errorMessage, occurred_at AS occurredAt, quota_json AS quotaJson FROM provider_events WHERE provider_id = ? AND outcome IN ('success', 'failure', 'circuit_open', 'circuit_closed') AND category IS NOT 'invalid_request' ORDER BY occurred_at DESC LIMIT 1").get(id) as { outcome: string; category: string | null; statusCode: number | null; errorMessage: string | null; occurredAt: string; quotaJson: string | null } | undefined;
       const lastUsedAt = (db.prepare("SELECT MAX(created_at) AS value FROM usage WHERE provider_id = ?").get(id) as { value: string | null }).value;
       const fallbackCount = countRows("SELECT COUNT(*) AS count FROM provider_events WHERE provider_id = ? AND outcome = 'fallback'", id);
       let quota: unknown = null;
@@ -59,11 +61,12 @@ ownerRoutes.get("/dashboard", requireAuth, requireOwner, async (req: AuthedReque
       return row?.provider ?? null;
     });
     const cloudflareUsage = readDashboardSection(sectionErrors, "cloudflareBudget", () => cloudflareFreeUsage());
+    const openRouterSnapshot = openRouterModelCatalog.snapshot();
     const providers = allProviderIds.map((id) => {
       const health = providerHealth.find((provider) => provider.id === id);
       const monitoring = (providerMonitoring as Record<string, { lastUsedAt: string | null; fallbackCount: number; quota: unknown; circuit: ReturnType<typeof getProviderCircuit>; lastError: { category: string | null; statusCode: number | null; message: string | null; occurredAt: string } | null }> | null)?.[id];
       return {
-        ...(health ?? { id, name: providerNames[id] ?? id, configured: false, checkedAt: null, latencyMs: null, reason: null }),
+        ...(health ?? { id, name: providerNames[id] ?? id, configured: false, checkedAt: null, latencyMs: null, reason: null, diagnostic: null, statusCode: null, errorCode: null }),
         status: !health ? "not_configured" : health.status !== "reachable" ? "unavailable" : monitoring?.lastError?.category === "rate_limit" || monitoring?.lastError?.statusCode === 429 ? "quota_exhausted" : monitoring?.circuit.state === "open" ? "degraded" : "reachable",
         monitoringAvailable: !!providerMonitoring,
         lastError: monitoring?.lastError ?? null,
@@ -96,14 +99,14 @@ ownerRoutes.get("/dashboard", requireAuth, requireOwner, async (req: AuthedReque
       ...db.prepare("SELECT 'document' AS type, f.original_name AS label, f.created_at AS occurredAt, u.display_name AS userName FROM files f JOIN users u ON u.id = f.user_id WHERE f.status = 'error' ORDER BY f.created_at DESC LIMIT 5").all(),
       ...db.prepare("SELECT 'tool' AS type, tc.tool_name AS label, tc.created_at AS occurredAt, u.display_name AS userName FROM tool_calls tc JOIN messages m ON m.id = tc.message_id JOIN conversations c ON c.id = m.conversation_id JOIN users u ON u.id = c.user_id WHERE tc.status = 'error' ORDER BY tc.created_at DESC LIMIT 5").all(),
       ...db.prepare("SELECT 'retrieval' AS type, 'Recherche documentaire indisponible' AS label, rr.started_at AS occurredAt, u.display_name AS userName FROM response_retrieval_runs rr JOIN conversations c ON c.id = rr.conversation_id JOIN users u ON u.id = c.user_id WHERE rr.status = 'unavailable' ORDER BY rr.started_at DESC LIMIT 5").all(),
-      ...db.prepare("SELECT 'provider' AS type, provider_id || ' · ' || COALESCE(category, 'erreur') AS label, occurred_at AS occurredAt, 'Supervision IA' AS userName FROM provider_events WHERE outcome = 'failure' ORDER BY occurred_at DESC LIMIT 8").all(),
+      ...db.prepare("SELECT 'provider' AS type, provider_id || ' · ' || COALESCE(category, 'erreur') AS label, occurred_at AS occurredAt, 'Supervision IA' AS userName FROM provider_events WHERE outcome = 'failure' AND category IS NOT 'invalid_request' ORDER BY occurred_at DESC LIMIT 8").all(),
       ] as Array<{ type: string; label: string; occurredAt: string; userName: string }>;
       rows.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
       return rows.slice(0, 8);
     });
     return res.json({
       generatedAt: new Date().toISOString(), owner: { id: owner.id, displayName: owner.display_name, email: owner.email, role: owner.role },
-      system: { database: "ok", ai: reachableProviderCount > 0 ? "ready" : "unavailable", configuredProviderCount: configuredIds.length, reachableProviderCount, unavailableProviderCount: configuredIds.length - reachableProviderCount, aiCheckedAt: providerHealth.map((p) => p.checkedAt).sort().at(-1) ?? null, providers, lastUsedProvider, lastUsedProviderAvailable: !sectionErrors.providerUsage, primaryProvider: "gemini", cloudflareFreeUsage: cloudflareUsage },
+      system: { database: "ok", ai: reachableProviderCount > 0 ? "ready" : "unavailable", configuredProviderCount: configuredIds.length, reachableProviderCount, unavailableProviderCount: configuredIds.length - reachableProviderCount, aiCheckedAt: providerHealth.map((p) => p.checkedAt).sort().at(-1) ?? null, providers, lastUsedProvider, lastUsedProviderAvailable: !sectionErrors.providerUsage, primaryProvider: "gemini", cloudflareFreeUsage: cloudflareUsage, openrouterCatalog: { freeModelCount: openRouterSnapshot.freeModelCount, models: openRouterSnapshot.models.map((model) => ({ id: model.id, name: model.name, capabilities: model.capabilities, contextLength: model.contextLength })), refreshedAt: openRouterSnapshot.refreshedAt, selectedModel: getSelectedOpenRouterModelId(), unavailableReason: openRouterSnapshot.lastError ?? (openRouterSnapshot.refreshedAt && !openRouterSnapshot.freeModelCount ? "no_validated_free_models" : null) } },
       stats, recentConversations: conversations, recentActivity: activity, recentErrors: errors, sectionErrors,
     });
   } catch (error) { console.error("[owner/dashboard]", error); return res.status(500).json({ error: "Unable to load the owner dashboard." }); }

@@ -150,7 +150,12 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
   const [input, setInput] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [ragNotice, setRagNotice] = useState<{ level: "info" | "warning"; message: string } | null>(null);
+  const [ragNotice, setRagNotice] = useState<{
+    code: "no_relevant_passages" | "semantic_gate_unavailable" | "retrieval_unavailable";
+    level: "info" | "warning";
+    message: string;
+    correlationId?: string;
+  } | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [speakingIndex, setSpeakingIndex] = useState<number | null>(null);
@@ -159,6 +164,8 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const pendingDeltaRef = useRef("");
+  const deltaFrameRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
@@ -191,6 +198,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
 
     return () => {
       abortRef.current?.abort();
+      if (deltaFrameRef.current !== null) cancelAnimationFrame(deltaFrameRef.current);
 
       const recognition = recognitionRef.current;
       if (recognition) {
@@ -220,7 +228,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
   useEffect(() => {
     scrollRef.current?.scrollTo({
       top: scrollRef.current.scrollHeight,
-      behavior: "smooth",
+      behavior: "auto",
     });
   }, [messages]);
 
@@ -584,28 +592,49 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
         return copy;
       });
     };
+    const flushPendingDelta = () => {
+      if (deltaFrameRef.current !== null) {
+        cancelAnimationFrame(deltaFrameRef.current);
+        deltaFrameRef.current = null;
+      }
+      const pending = pendingDeltaRef.current;
+      pendingDeltaRef.current = "";
+      if (!pending) return;
+      setMessages((previous) => {
+        const copy = [...previous];
+        const last = copy[copy.length - 1];
+        if (last?.role === "assistant" && last.streaming) {
+          copy[copy.length - 1] = { ...last, content: last.content + pending };
+        }
+        return copy;
+      });
+    };
 
     abortRef.current = streamChat(
       conversationId,
       text,
       {
         onDelta: (delta) => {
+          pendingDeltaRef.current += delta;
+          if (deltaFrameRef.current === null) {
+            deltaFrameRef.current = requestAnimationFrame(flushPendingDelta);
+          }
+        },
+
+        onReplace: (text) => {
+          flushPendingDelta();
           setMessages((previous) => {
             const copy = [...previous];
             const last = copy[copy.length - 1];
-
             if (last?.role === "assistant" && last.streaming) {
-              copy[copy.length - 1] = {
-                ...last,
-                content: last.content + delta,
-              };
+              copy[copy.length - 1] = { ...last, content: text };
             }
-
             return copy;
           });
         },
 
         onDone: () => {
+          flushPendingDelta();
           setIsGenerating(false);
 
           setMessages((previous) => {
@@ -628,6 +657,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
         },
 
         onError: (message, phase) => {
+          flushPendingDelta();
           setIsGenerating(false);
           finishLocalAssistant();
           if (phase === "persistence") {
@@ -641,11 +671,13 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
         },
 
         onCancelled: () => {
+          flushPendingDelta();
           setIsGenerating(false);
           finishLocalAssistant();
         },
 
         onInterrupted: (message) => {
+          flushPendingDelta();
           setIsGenerating(false);
           finishLocalAssistant();
           setError(message);
@@ -665,6 +697,10 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
             return copy;
           });
         },
+
+        onMetrics: (timing) => {
+          console.debug(JSON.stringify({ category: "chat_client_timing", ...timing }));
+        },
       },
       messageIdToEdit ?? undefined, uploadedFileIds
     );
@@ -673,6 +709,12 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
   function handleStop() {
     abortRef.current?.abort();
     setIsGenerating(false);
+    if (deltaFrameRef.current !== null) {
+      cancelAnimationFrame(deltaFrameRef.current);
+      deltaFrameRef.current = null;
+    }
+    const pendingDelta = pendingDeltaRef.current;
+    pendingDeltaRef.current = "";
 
     setMessages((previous) => {
       const copy = [...previous];
@@ -681,6 +723,7 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
       if (last) {
         copy[copy.length - 1] = {
           ...last,
+          content: last.content + pendingDelta,
           streaming: false,
         };
       }
@@ -859,6 +902,9 @@ export function ChatWindow({ conversationId, onFirstMessage }: Props) {
             role={ragNotice.level === "warning" ? "alert" : "status"}
           >
             {ragNotice.message}
+            {ragNotice.correlationId && (
+              <div>Référence de diagnostic : {ragNotice.correlationId}</div>
+            )}
           </div>
         )}
       </div>

@@ -32,6 +32,7 @@ async function collect(request: CompletionRequest): Promise<StreamChunk[]> {
 describe("provider stream errors", () => {
   it.each([
     { status: 429, category: "rate_limit" },
+    { status: 404, category: "not_found" },
     { status: 500, category: "upstream" },
     { status: 401, category: "authentication" },
   ] as const)("preserves structured Gemini HTTP error details for $status", async ({ status, category }) => {
@@ -55,7 +56,7 @@ describe("provider stream errors", () => {
         category,
         status,
         code: `SDK_${status}`,
-        message: "Gemini request rejected",
+        message: status === 401 ? "API key rejected (HTTP 401)." : status === 429 ? "Provider rate limit reached (HTTP 429)." : status === 500 ? "Provider server error (HTTP 500)." : "Provider rejected the request (HTTP 404).",
         cause: original,
         phase: "request",
         correlationId: "correlation-test",
@@ -76,17 +77,29 @@ describe("provider stream errors", () => {
       correlationId: "network-correlation",
     });
 
-    expect(chunks.map((chunk) => chunk.type)).toEqual(["delta", "error"]);
-    expect(chunks[1]).toMatchObject({
+    const publicChunks = chunks.filter((chunk) => chunk.type !== "connected");
+    expect(publicChunks.map((chunk) => chunk.type)).toEqual(["delta", "error"]);
+    expect(publicChunks[1]).toMatchObject({
       error: {
         provider: "gemini",
         category: "network",
-        message: "fetch failed",
+        message: "Network connection failed.",
         cause: original,
         phase: "stream",
         correlationId: "network-correlation",
       },
     });
+  });
+
+  it.each([
+    { code: "ENOTFOUND", category: "dns", message: "DNS resolution failed (ENOTFOUND)." },
+    { code: "ERR_TLS_CERT_ALTNAME_INVALID", category: "tls", message: "TLS connection failed (ERR_TLS_CERT_ALTNAME_INVALID)." },
+    { code: "UND_ERR_CONNECT_TIMEOUT", category: "timeout", message: "Provider request timed out (UND_ERR_CONNECT_TIMEOUT)." },
+  ] as const)("classifies nested transport failures as $category without exposing raw causes", async ({ code, category, message }) => {
+    const cause = Object.assign(new Error("fetch failed", { cause: Object.assign(new Error("transport detail"), { code }) }), { name: "TypeError" });
+    mocks.generateContentStream.mockRejectedValue(cause);
+    const chunks = await collect({ model: "configured-model", messages: [{ role: "user", content: "Question" }] });
+    expect(chunks[0]).toMatchObject({ type: "error", error: { category, code, message } });
   });
 
   it("reports provider cancellation as a separate terminal state", async () => {
