@@ -2,7 +2,7 @@
 
 **Intelligence without boundaries.**
 
-**An independent AI assistant platform.**
+**Created and owned by Babacar Ndiaye 🇸🇳.**
 
 TERANGA is an AI assistant platform built around a simple ambition: to make intelligent assistance more accessible, adaptable, and useful through a coherent software experience.
 
@@ -624,6 +624,10 @@ Future development priorities include:
 
 ---
 
-## License and reuse
+## Author
 
-No open-source license is currently provided. Reuse, modification, or redistribution requires permission from the repository owner.
+**Babacar Ndiaye** — Creator and owner of TERANGA.
+
+## Copyright
+
+© Babacar Ndiaye. All rights reserved. No open-source license is currently provided. Reuse, modification, or redistribution requires permission from the copyright owner.
