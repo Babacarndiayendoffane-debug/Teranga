@@ -2,7 +2,7 @@ import { Router } from "express";
 import { requireAuth, requireOwner, type AuthedRequest } from "../../middleware/requireAuth.js";
 import { userRepo } from "../../db/repositories/userRepo.js";
 import { db } from "../../db/client.js";
-import { getProvider, listAvailableProviders } from "../../ai/registry.js";
+import { automaticProviderOrder, getProvider, listAvailableProviders } from "../../ai/registry.js";
 import { checkProviderHealth } from "../../ai/providerHealth.js";
 import { getProviderCircuit } from "../../ai/providerRouter.js";
 import { cloudflareFreeUsage } from "../../ai/providerBudget.js";
@@ -25,7 +25,7 @@ function readDashboardSection<T>(errors: Record<string, string>, key: string, re
     return null;
   }
 }
-const providerOrder = ["gemini", "groq", "openrouter", "cloudflare"] as const;
+const providerOrder = automaticProviderOrder;
 const providerNames: Record<string, string> = { gemini: "Gemini", groq: "Groq", openrouter: "OpenRouter", cloudflare: "Cloudflare Workers AI", anthropic: "Anthropic" };
 
 ownerRoutes.get("/me", requireAuth, requireOwner, (req: AuthedRequest, res) => {

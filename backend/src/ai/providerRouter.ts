@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { AIProvider, CompletionRequest, ProviderQuotaMetadata, ProviderStreamError, StreamChunk } from "./AIProvider.js";
-import { getProvider } from "./registry.js";
+import { automaticProviderOrder, getProvider } from "./registry.js";
 import { createProviderStreamError, isProviderStreamError } from "./providerErrors.js";
 import { loadProviderCircuit, persistProviderCircuit } from "./providerEvents.js";
 
@@ -45,7 +45,6 @@ const DEFAULT_ATTEMPT_TIMEOUTS: ProviderAttemptTimeouts = {
   firstTokenMs: 12_000,
   idleMs: 20_000,
 };
-const PROVIDER_ORDER = ["gemini", "groq", "openrouter", "cloudflare"] as const;
 const MODEL_IDS: Record<string, string> = {
   gemini: "gemini-3.6-flash",
   groq: "openai/gpt-oss-20b",
@@ -126,7 +125,7 @@ export async function* routeWithFallback(
     if (injected) return injected;
     try { return getProvider(id); } catch { return undefined; }
   };
-  const eligible = PROVIDER_ORDER.filter((id) => providerFor(id));
+  const eligible = automaticProviderOrder.filter((id) => providerFor(id));
   let attempted = false;
   let lastError: ProviderStreamError | undefined;
   let priorFailure: string | undefined;

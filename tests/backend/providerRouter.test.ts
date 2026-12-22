@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { AIProvider, CompletionRequest, ProviderStreamError, StreamChunk } from "../../backend/src/ai/AIProvider.js";
 import { getProviderCircuit, routeWithFallback, resetProviderCircuitsForTests } from "../../backend/src/ai/providerRouter.js";
 import { createProviderStreamError } from "../../backend/src/ai/providerErrors.js";
-import { initProviders, listAvailableProviders } from "../../backend/src/ai/registry.js";
+import { automaticProviderOrder, initProviders, listAvailableProviders } from "../../backend/src/ai/registry.js";
 import { SAFE_MODELS } from "../../backend/src/ai/providers/OpenAICompatibleProvider.js";
 import { db } from "../../backend/src/db/client.js";
 import { reserveCloudflareFreeUsage } from "../../backend/src/ai/providerBudget.js";
@@ -39,6 +39,10 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("automatic provider routing", () => {
+  it("uses the configured Gemini, OpenRouter, Groq, Cloudflare priority", () => {
+    expect(automaticProviderOrder).toEqual(["gemini", "openrouter", "groq", "cloudflare"]);
+  });
+
   it("times out a slow Gemini attempt and falls back without another Gemini call", async () => {
     const geminiStream = vi.fn(async function* (): AsyncGenerator<StreamChunk> {
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -222,7 +226,7 @@ describe("automatic provider routing", () => {
       gemini: provider("gemini", failure("gemini", 429)),
       groq: provider("groq", success("Groq")), openrouter: provider("openrouter", success("OR")), cloudflare: provider("cloudflare", success("CF")),
     });
-    expect(chunks.map((item) => item.providerId)).toEqual(["groq", "groq"]);
+    expect(chunks.map((item) => item.providerId)).toEqual(["openrouter", "openrouter"]);
   });
 
   it("falls back after a provider reports that its model was not found", async () => {
@@ -236,17 +240,23 @@ describe("automatic provider routing", () => {
     expect(chunks.map((item) => item.providerId)).toEqual(["groq", "groq"]);
   });
 
-  it("tries OpenRouter after Groq fails and Cloudflare after OpenRouter fails", async () => {
+  it("tries OpenRouter before Groq and Cloudflare last", async () => {
+    const groqStream = vi.fn(success("Groq"));
     const openRouter = await collect({
-      gemini: provider("gemini", failure("gemini", 429)), groq: provider("groq", failure("groq", 503)),
-      openrouter: provider("openrouter", success("OpenRouter")), cloudflare: provider("cloudflare", success("CF")),
+      gemini: provider("gemini", failure("gemini", 429)),
+      openrouter: provider("openrouter", success("OpenRouter")),
+      groq: provider("groq", groqStream),
+      cloudflare: provider("cloudflare", success("CF")),
     });
     expect(openRouter.map((item) => item.providerId)).toEqual(["openrouter", "openrouter"]);
+    expect(groqStream).not.toHaveBeenCalled();
 
     resetProviderCircuitsForTests(); db.exec("DELETE FROM provider_circuits");
     const cloudflare = await collect({
-      gemini: provider("gemini", failure("gemini", 429)), groq: provider("groq", failure("groq", 503)),
-      openrouter: provider("openrouter", failure("openrouter", 503)), cloudflare: provider("cloudflare", success("Cloudflare")),
+      gemini: provider("gemini", failure("gemini", 429)),
+      openrouter: provider("openrouter", failure("openrouter", 503)),
+      groq: provider("groq", failure("groq", 503)),
+      cloudflare: provider("cloudflare", success("Cloudflare")),
     });
     expect(cloudflare.map((item) => item.providerId)).toEqual(["cloudflare", "cloudflare"]);
     expect(cloudflare[0].modelId).toBe(SAFE_MODELS.cloudflare);

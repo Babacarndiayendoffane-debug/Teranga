@@ -112,8 +112,8 @@ The current routing strategy prioritizes Gemini while allowing configured fallba
 | Priority | Provider | Role |
 |---|---|---|
 | Primary | Google Gemini | Main AI provider |
-| Fallback 1 | Groq | Alternative provider |
-| Fallback 2 | OpenRouter | Alternative provider and model catalog |
+| Fallback 1 | OpenRouter | Alternative provider and model catalog |
+| Fallback 2 | Groq | Alternative provider |
 | Fallback 3 | Cloudflare | Alternative provider |
 | Explicit selection | Anthropic | Provider available through explicit selection |
 

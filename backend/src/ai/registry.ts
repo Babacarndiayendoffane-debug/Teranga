@@ -6,7 +6,7 @@ import { GroqProvider } from "./providers/GroqProvider.js";
 import { OpenRouterProvider } from "./providers/OpenRouterProvider.js";
 
 const providers = new Map<string, AIProvider>();
-export const automaticProviderOrder = ["gemini", "groq", "openrouter", "cloudflare"] as const;
+export const automaticProviderOrder = ["gemini", "openrouter", "groq", "cloudflare"] as const;
 
 export function initProviders(env: NodeJS.ProcessEnv = process.env) {
   providers.clear();
