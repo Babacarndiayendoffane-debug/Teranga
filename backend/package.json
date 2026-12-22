@@ -13,7 +13,9 @@
     "benchmark:rag": "tsx scripts/rag-benchmark/run.ts",
     "benchmark:rag:review": "tsx scripts/rag-benchmark/review.ts",
     "owner:bootstrap": "tsx scripts/bootstrap-owner.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "owner:export": "node scripts/export-owner.mjs",
+    "owner:import": "node scripts/import-owner.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.24.0",
