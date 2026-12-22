@@ -491,6 +491,19 @@ A backup includes:
 
 Before creating a backup, stop the backend to pause writes. Configure `TERANGA_BACKUP_DIR` to a protected location outside the upload directory.
 
+### Transfer an existing owner account
+
+To move an existing owner login between TERANGA environments without transferring conversations or documents:
+
+1. Stop the source backend and export its single owner account:
+   `npm run owner:export -w @teranga/backend`
+2. Transfer the generated `teranga-owner-transfer.json` file directly to the destination environment using a private channel. It contains the owner's bcrypt password hash and must never be committed or shared publicly.
+3. In the destination environment, after running migrations, import it:
+   `npm run owner:import -w @teranga/backend -- <path-to-private-transfer-file>`
+4. Sign in again on the destination to receive a new session, then securely delete the transfer file from both environments.
+
+The transfer preserves the existing owner ID, email, bcrypt password hash, role, and supported account settings. It refuses to proceed if the source does not contain exactly one owner, the destination already has an owner, or the account ID/email conflicts. It does not transfer other users, active sessions, conversations, documents, uploads, or provider credentials.
+
 ### Restore
 
 Restore into a new destination directory:
