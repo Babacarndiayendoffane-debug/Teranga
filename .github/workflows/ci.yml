@@ -30,6 +30,9 @@ jobs:
       - name: Install locked dependencies
         run: npm ci --no-fund
 
+      - name: Smoke-test PDF parser runtime
+        run: node --input-type=module -e "import('pdf-parse').then(() => console.log('pdf-parse runtime OK'))"
+
       - name: Type-check backend and test sources
         run: npm run typecheck:test
 
