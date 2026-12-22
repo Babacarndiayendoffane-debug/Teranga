@@ -9,7 +9,16 @@
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "noEmit": true,
-    "types": ["node"]
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "vitest": ["backend/node_modules/vitest/dist/index.d.ts"],
+      "vitest/*": ["backend/node_modules/vitest/*"]
+    }
   },
-  "include": ["backend/src/**/*.ts", "tests/backend/**/*.ts"]
+  "include": [
+    "backend/src/**/*.ts",
+    "tests/backend/**/*.ts",
+    "apps/web/src/vite-env.d.ts"
+  ]
 }
