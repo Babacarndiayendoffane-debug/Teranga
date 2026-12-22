@@ -22,3 +22,9 @@ coverage/
 
 # Fichiers envoyés aux conversations TERANGA
 backend/uploads/
+
+# Private owner-account transfer files and local data — never publish
+**/teranga-owner-transfer*.json
+**/*owner-transfer*.json
+backend/data/
+**/teranga-*.sqlite
