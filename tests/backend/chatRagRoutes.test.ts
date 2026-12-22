@@ -843,6 +843,7 @@ describe("chat RAG route", () => {
       expect(JSON.stringify(logRecord)).not.toContain("private-user@example.com");
       expect(logRecord).toMatchObject({ category: "provider", provider: "anthropic" });
       expect(logRecord.correlationId).toBe(errorEvent?.correlationId);
+      expect(mocks.streamCompletion).toHaveBeenCalledOnce();
     } finally {
       logError.mockRestore();
     }

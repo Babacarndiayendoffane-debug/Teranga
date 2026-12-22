@@ -262,6 +262,90 @@ describe("automatic provider routing", () => {
     expect(cloudflare[0].modelId).toBe(SAFE_MODELS.cloudflare);
   });
 
+  it("preserves the same system instructions and conversation history across provider fallback", async () => {
+    const seen: Array<{ providerId: string; request: CompletionRequest }> = [];
+
+    const messages: CompletionRequest["messages"] = [
+      { role: "user", content: "Je prépare une boutique en ligne." },
+      { role: "assistant", content: "Nous pouvons calculer une commission." },
+      { role: "user", content: "Et si le taux est de 12 % ?" },
+    ];
+
+    const systemPrompt = "Réponds en français et respecte les consignes de calcul.";
+
+    const makeProvider = (
+      id: typeof ids[number],
+      unavailable = false,
+    ): AIProvider => ({
+      id,
+      supportsVision: () => true,
+      checkAvailability: vi.fn(async () => undefined),
+      streamCompletion: async function* (completionRequest) {
+        seen.push({ providerId: id, request: completionRequest });
+
+        if (unavailable) {
+          yield {
+            type: "error",
+            error: createProviderStreamError(
+              id,
+              Object.assign(new Error("HTTP 503"), { status: 503 }),
+              "request",
+            ),
+          };
+          return;
+        }
+
+        yield {
+          type: "delta",
+          text: "Le taux de 12 % est pris en compte.",
+        };
+        yield { type: "done", finishReason: "stop" };
+      },
+    });
+
+    const chunks: Array<{ providerId: string; chunk: StreamChunk }> = [];
+
+    for await (const routed of routeWithFallback(
+      {
+        ...request,
+        systemPrompt,
+        messages,
+      },
+      {
+        providers: {
+          gemini: makeProvider("gemini", true),
+          openrouter: makeProvider("openrouter", true),
+          groq: makeProvider("groq", true),
+          cloudflare: makeProvider("cloudflare"),
+        },
+      },
+    )) {
+      chunks.push({
+        providerId: routed.providerId,
+        chunk: routed.chunk,
+      });
+    }
+
+    expect(seen.map((attempt) => attempt.providerId)).toEqual([
+      "gemini",
+      "openrouter",
+      "groq",
+      "cloudflare",
+    ]);
+
+    for (const attempt of seen) {
+      expect(attempt.request.systemPrompt).toBe(systemPrompt);
+      expect(attempt.request.messages).toEqual(messages);
+    }
+
+    expect(chunks[0]).toEqual({
+      providerId: "cloudflare",
+      chunk: {
+        type: "delta",
+        text: "Le taux de 12 % est pris en compte.",
+      },
+    });
+  });
   it("probes and restores Gemini after its cooldown", async () => {
     let now = 10_000;
     const probe = vi.fn(async () => undefined);
