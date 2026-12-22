@@ -69,7 +69,7 @@ describe("automatic provider routing", () => {
   });
 
   it("falls back immediately on Gemini 429 and records quota metadata", async () => {
-    const events: Array<{ providerId: string; outcome: string; error?: ProviderStreamError }> = [];
+    const events: Array<{ providerId: string; outcome: string; error?: ProviderStreamError; stage?: string }> = [];
     const chunks = await collect({
       gemini: provider("gemini", failure("gemini", 429)),
       groq: provider("groq", success("Groq")),

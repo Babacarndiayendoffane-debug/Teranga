@@ -150,15 +150,16 @@ async function postChat(id = conversationId, query = "Que dit le document ?") {
   };
 }
 
-function parseEvents(body: string): Array<Record<string, string>> {
+function parseEvents(body: string): Array<Record<string, unknown>> {
   return body
     .split("\n\n")
     .filter((event) => event.startsWith("data:"))
-    .map((event) => JSON.parse(event.slice(5).trim()) as Record<string, string>);
+    .map((event) => JSON.parse(event.slice(5).trim()) as Record<string, unknown>);
 }
 
-function terminalEvents(events: Array<Record<string, string>>) {
+function terminalEvents(events: Array<Record<string, unknown>>) {
   return events.filter((event) =>
+    typeof event.type === "string" &&
     ["done", "error", "cancelled", "interrupted"].includes(event.type),
   );
 }
