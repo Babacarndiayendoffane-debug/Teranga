@@ -26,22 +26,6 @@ The long-term vision is to build an increasingly capable, useful, and accessible
 
 ---
 
-## Screenshots
-
-### Login
-
-![TERANGA Login](docs/screenshots/login.png)
-
-### Chat Interface
-
-![TERANGA Chat Interface](docs/screenshots/chat-interface.png)
-
-### AI Conversation
-
-![TERANGA AI Conversation](docs/screenshots/ai-conversation.png)
-
----
-
 ## Core Features
 
 ### Conversational Experience
