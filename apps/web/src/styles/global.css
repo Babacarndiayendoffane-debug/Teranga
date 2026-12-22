@@ -399,8 +399,21 @@ input::placeholder, textarea::placeholder {
   gap: var(--t-space-1);
   flex-shrink: 0;
 }
-.conversation-item:hover .conv-actions {
+.conversation-item:hover .conv-actions,
+.conversation-item:focus-within .conv-actions {
   display: flex;
+}
+
+/* Keep conversation actions reachable without hover on touch devices. */
+@media (hover: none) {
+  .conv-actions {
+    display: flex;
+  }
+
+  .conv-actions button {
+    width: 32px;
+    height: 32px;
+  }
 }
 
 .conv-actions button {
