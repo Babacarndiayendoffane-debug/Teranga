@@ -38,7 +38,7 @@ const displayName = typeof owner.display_name === "string" ? owner.display_name.
 if (
   typeof owner.id !== "string" || !owner.id.trim() ||
   !email || !email.includes("@") ||
-  !/^\\$2[aby]\\$\\d{2}\\$[./A-Za-z0-9]{53}$/.test(passwordHash) ||
+  !/^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(passwordHash) ||
   owner.role !== "owner" ||
   !displayName ||
   typeof owner.created_at !== "string" ||
