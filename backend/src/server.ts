@@ -17,6 +17,7 @@ import { checkProviderHealth } from "./ai/providerHealth.js";
 import { getProvider } from "./ai/registry.js";
 import { initProviders, listAvailableProviders } from "./ai/registry.js";
 import { validateServerConfig } from "./serverConfig.js";
+import { requireSameOriginCookieRequest } from "./middleware/requireSameOriginCookieRequest.js";
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -40,6 +41,7 @@ app.use(helmet());
 app.use(cors({ origin: webOrigin, credentials: true }));
 app.use(express.json({ limit: "2mb" }));
 app.use(cookieParser());
+app.use(requireSameOriginCookieRequest(webOrigin));
 
 const limiter = rateLimit({ windowMs: 60_000, max: 60, standardHeaders: true, legacyHeaders: false });
 app.use("/api/", limiter);
