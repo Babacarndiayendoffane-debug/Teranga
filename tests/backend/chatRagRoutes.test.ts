@@ -52,6 +52,7 @@ let semanticRequests: CompletionRequest[];
 let semanticRelevantIds: string[] | null;
 let generatedResponse: string;
 const testUploadPaths: string[] = [];
+const testUploadFileIds: string[] = [];
 
 const PUBLIC_CHAT_ERROR =
   "TERANGA rencontre momentanément une difficulté pour générer une réponse. Réessaie dans quelques instants.";
@@ -140,6 +141,10 @@ afterAll(async () => {
 });
 
 afterEach(() => {
+  for (const fileId of testUploadFileIds) {
+    db.prepare("DELETE FROM files WHERE id = ?").run(fileId);
+  }
+  testUploadFileIds.length = 0;
   for (const filePath of testUploadPaths) rmSync(filePath, { force: true });
   testUploadPaths.length = 0;
 });
@@ -183,6 +188,7 @@ function attachImageToUserMessage(messageId: string, originalName = "photo-voitu
   const filePath = path.join(uploadsDirectory, storedName);
   writeFileSync(filePath, bytes);
   testUploadPaths.push(filePath);
+  testUploadFileIds.push(fileId);
 
   db.prepare(
     `INSERT INTO files
@@ -298,10 +304,10 @@ describe("chat RAG route", () => {
     });
 
     const beforeCount = conversationRepo.getMessages(conversationId).length;
-    const { response } = await postChat(conversationId, "Que représente cette photo ?");
+    const { response, body } = await postChat(conversationId, "Que représente cette photo ?");
 
     expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({
+    expect(JSON.parse(body)).toMatchObject({
       error: "Le modèle sélectionné ne prend pas en charge l'analyse des images de cette conversation.",
     });
     expect(conversationRepo.getMessages(conversationId)).toHaveLength(beforeCount);
