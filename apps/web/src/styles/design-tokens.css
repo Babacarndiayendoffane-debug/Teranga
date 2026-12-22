@@ -1,0 +1,158 @@
+/* ══════════════════════════════════════════════════════════════════════════════
+   TERANGA AI — Design Tokens
+   A unified token system for the entire platform.
+   African warmth meets technological precision.
+   ══════════════════════════════════════════════════════════════════════════════ */
+
+:root {
+  /* ── Color Palette: Dark Mode (Default) ─────────────────────────────────── */
+
+  /* Backgrounds — layered depth system */
+  --t-bg-void:        #09090b;
+  --t-bg-base:        #0c0c0e;
+  --t-bg-panel:       #111113;
+  --t-bg-elevated:    #18181b;
+  --t-bg-surface:     #1e1e22;
+  --t-bg-hover:       #27272a;
+  --t-bg-active:      #2e2e33;
+  --t-bg-glass:       rgba(17, 17, 19, 0.72);
+
+  /* Borders — subtle layering */
+  --t-border-subtle:   rgba(255, 255, 255, 0.06);
+  --t-border-default:  rgba(255, 255, 255, 0.09);
+  --t-border-strong:   rgba(255, 255, 255, 0.14);
+  --t-border-focus:    var(--t-accent);
+
+  /* Text — precise hierarchy */
+  --t-text-primary:    #fafafa;
+  --t-text-secondary:  #a1a1aa;
+  --t-text-tertiary:   #71717a;
+  --t-text-muted:      #52525b;
+  --t-text-inverse:    #09090b;
+
+  /* Accent — Baobab warmth: the soul of TERANGA */
+  --t-accent:          #e8823c;
+  --t-accent-hover:    #f09350;
+  --t-accent-soft:     rgba(232, 130, 60, 0.15);
+  --t-accent-glow:     rgba(232, 130, 60, 0.08);
+  --t-accent-text:     #f4a366;
+
+  /* Secondary accent — Savanna gold */
+  --t-gold:            #c9a05c;
+  --t-gold-soft:       rgba(201, 160, 92, 0.12);
+
+  /* Semantic Colors */
+  --t-success:         #22c55e;
+  --t-success-soft:    rgba(34, 197, 94, 0.12);
+  --t-warning:         #eab308;
+  --t-warning-soft:    rgba(234, 179, 8, 0.12);
+  --t-danger:          #ef4444;
+  --t-danger-soft:     rgba(239, 68, 68, 0.12);
+  --t-info:            #3b82f6;
+  --t-info-soft:       rgba(59, 130, 246, 0.12);
+
+  /* ── Typography ─────────────────────────────────────────────────────────── */
+  --t-font-display:    'Space Grotesk', -apple-system, system-ui, sans-serif;
+  --t-font-body:       'Inter', -apple-system, system-ui, sans-serif;
+  --t-font-mono:       'JetBrains Mono', 'Fira Code', 'SF Mono', 'Consolas', monospace;
+
+  /* Type Scale — modular scale 1.2 */
+  --t-text-xs:    0.75rem;     /* 12px */
+  --t-text-sm:    0.8125rem;   /* 13px */
+  --t-text-base:  0.875rem;    /* 14px */
+  --t-text-md:    0.9375rem;   /* 15px */
+  --t-text-lg:    1.0625rem;   /* 17px */
+  --t-text-xl:    1.25rem;     /* 20px */
+  --t-text-2xl:   1.5rem;      /* 24px */
+  --t-text-3xl:   1.875rem;    /* 30px */
+  --t-text-4xl:   2.25rem;     /* 36px */
+  --t-text-5xl:   3rem;        /* 48px */
+  --t-text-hero:  clamp(2.5rem, 5vw, 4rem);
+
+  --t-leading-tight:   1.2;
+  --t-leading-snug:    1.35;
+  --t-leading-normal:  1.5;
+  --t-leading-relaxed: 1.65;
+
+  --t-tracking-tight:  -0.02em;
+  --t-tracking-normal: 0em;
+  --t-tracking-wide:   0.04em;
+  --t-tracking-wider:  0.08em;
+  --t-tracking-caps:   0.12em;
+
+  /* ── Spacing ────────────────────────────────────────────────────────────── */
+  --t-space-1:  0.25rem;   /* 4px  */
+  --t-space-2:  0.5rem;    /* 8px  */
+  --t-space-3:  0.75rem;   /* 12px */
+  --t-space-4:  1rem;      /* 16px */
+  --t-space-5:  1.25rem;   /* 20px */
+  --t-space-6:  1.5rem;    /* 24px */
+  --t-space-8:  2rem;      /* 32px */
+  --t-space-10: 2.5rem;    /* 40px */
+  --t-space-12: 3rem;      /* 48px */
+  --t-space-16: 4rem;      /* 64px */
+  --t-space-20: 5rem;      /* 80px */
+  --t-space-24: 6rem;      /* 96px */
+
+  /* ── Radii ──────────────────────────────────────────────────────────────── */
+  --t-radius-xs:   4px;
+  --t-radius-sm:   6px;
+  --t-radius-md:   8px;
+  --t-radius-lg:   12px;
+  --t-radius-xl:   16px;
+  --t-radius-2xl:  20px;
+  --t-radius-3xl:  24px;
+  --t-radius-full: 9999px;
+
+  /* ── Shadows — refined depth ────────────────────────────────────────────── */
+  --t-shadow-xs:   0 1px 2px rgba(0, 0, 0, 0.3);
+  --t-shadow-sm:   0 1px 3px rgba(0, 0, 0, 0.3), 0 1px 2px rgba(0, 0, 0, 0.2);
+  --t-shadow-md:   0 4px 6px -1px rgba(0, 0, 0, 0.3), 0 2px 4px -2px rgba(0, 0, 0, 0.2);
+  --t-shadow-lg:   0 10px 15px -3px rgba(0, 0, 0, 0.3), 0 4px 6px -4px rgba(0, 0, 0, 0.2);
+  --t-shadow-xl:   0 20px 25px -5px rgba(0, 0, 0, 0.3), 0 8px 10px -6px rgba(0, 0, 0, 0.2);
+  --t-shadow-glow: 0 0 20px var(--t-accent-soft), 0 0 60px rgba(232, 130, 60, 0.04);
+  --t-shadow-inner: inset 0 2px 4px rgba(0, 0, 0, 0.2);
+
+  /* ── Transitions — purposeful motion ────────────────────────────────────── */
+  --t-ease-out:      cubic-bezier(0.16, 1, 0.3, 1);
+  --t-ease-in-out:   cubic-bezier(0.65, 0, 0.35, 1);
+  --t-ease-spring:   cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  --t-duration-fast:    100ms;
+  --t-duration-normal:  200ms;
+  --t-duration-slow:    350ms;
+  --t-duration-slower:  500ms;
+
+  --t-transition-colors: color var(--t-duration-normal) var(--t-ease-out),
+                          background-color var(--t-duration-normal) var(--t-ease-out),
+                          border-color var(--t-duration-normal) var(--t-ease-out);
+  --t-transition-transform: transform var(--t-duration-normal) var(--t-ease-out);
+  --t-transition-all: all var(--t-duration-normal) var(--t-ease-out);
+
+  /* ── Layout ─────────────────────────────────────────────────────────────── */
+  --t-sidebar-width:     280px;
+  --t-sidebar-collapsed: 64px;
+  --t-topbar-height:     56px;
+  --t-composer-max:      860px;
+  --t-content-max:       1200px;
+  --t-chat-max:          840px;
+
+  /* ── Z-Index Scale ──────────────────────────────────────────────────────── */
+  --t-z-base:      0;
+  --t-z-elevated:  10;
+  --t-z-sidebar:   20;
+  --t-z-topbar:    30;
+  --t-z-modal:     40;
+  --t-z-toast:     50;
+  --t-z-tooltip:   60;
+}
+
+/* ── Reduced Motion ───────────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --t-duration-fast:    0ms;
+    --t-duration-normal:  0ms;
+    --t-duration-slow:    0ms;
+    --t-duration-slower:  0ms;
+  }
+}

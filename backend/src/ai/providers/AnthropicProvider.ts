@@ -1,4 +1,19 @@
 import type { AIProvider, CompletionRequest, StreamChunk } from "../AIProvider.js";
+import { createProviderStreamError } from "../providerErrors.js";
+
+function getAnthropicErrorCode(body: string): string | undefined {
+  try {
+    const parsed = JSON.parse(body) as {
+      error?: { type?: unknown; code?: unknown };
+      type?: unknown;
+      code?: unknown;
+    };
+    const code = parsed.error?.type ?? parsed.error?.code ?? parsed.code ?? parsed.type;
+    return typeof code === "string" ? code : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * AnthropicProvider — implémentation réelle utilisant l'API Anthropic
@@ -51,6 +66,7 @@ export class AnthropicProvider implements AIProvider {
         role: m.role,
         content: m.attachments?.length
           ? [
+              { type: "text", text: m.content },
               ...m.attachments.flatMap((attachment): any[] => {
                 if (attachment.text?.trim()) {
                   return [{
@@ -72,7 +88,6 @@ export class AnthropicProvider implements AIProvider {
 
                 return [];
               }),
-              { type: "text", text: m.content },
             ]
           : m.content,
       })),
@@ -92,17 +107,46 @@ export class AnthropicProvider implements AIProvider {
         signal: req.signal,
       });
     } catch (err: any) {
-      if (err.name === "AbortError") {
-        yield { type: "done", finishReason: "aborted" };
+      if (req.signal?.aborted || err?.name === "AbortError") {
+        yield { type: "cancelled", finishReason: "aborted" };
         return;
       }
-      yield { type: "error", error: `Erreur réseau: ${err.message}` };
+      yield {
+        type: "error",
+        error: createProviderStreamError(
+          this.id,
+          err,
+          "request",
+          req.correlationId,
+        ),
+      };
       return;
     }
 
     if (!res.ok || !res.body) {
-      const text = await res.text().catch(() => "");
-      yield { type: "error", error: `API Anthropic ${res.status}: ${text}` };
+      let responseText = res.body ? "" : "Anthropic response did not contain a stream.";
+      let readError: unknown;
+      if (res.body) {
+        try {
+          responseText = await res.text();
+        } catch (error) {
+          readError = error;
+        }
+      }
+      const cause = readError ?? Object.assign(new Error(responseText), {
+        status: res.status,
+        code: getAnthropicErrorCode(responseText),
+      });
+      yield {
+        type: "error",
+        error: createProviderStreamError(
+          this.id,
+          cause,
+          "response",
+          req.correlationId,
+          res.status,
+        ),
+      };
       return;
     }
 
@@ -111,6 +155,7 @@ export class AnthropicProvider implements AIProvider {
     let buffer = "";
     let inputTokens = 0;
     let outputTokens = 0;
+    let completed = false;
 
     try {
       while (true) {
@@ -128,8 +173,17 @@ export class AnthropicProvider implements AIProvider {
           let evt: any;
           try {
             evt = JSON.parse(jsonStr);
-          } catch {
-            continue;
+          } catch (error) {
+            yield {
+              type: "error",
+              error: createProviderStreamError(
+                this.id,
+                error,
+                "stream",
+                req.correlationId,
+              ),
+            };
+            return;
           }
 
           if (evt.type === "content_block_delta" && evt.delta?.text) {
@@ -139,23 +193,54 @@ export class AnthropicProvider implements AIProvider {
           } else if (evt.type === "message_delta") {
             outputTokens = evt.usage?.output_tokens ?? outputTokens;
           } else if (evt.type === "message_stop") {
+            completed = true;
             yield {
               type: "done",
               finishReason: "stop",
               usage: { inputTokens, outputTokens },
             };
+            return;
           } else if (evt.type === "error") {
-            yield { type: "error", error: evt.error?.message ?? "Erreur inconnue" };
+            const cause = Object.assign(
+              new Error(typeof evt.error?.message === "string"
+                ? evt.error.message
+                : "Anthropic stream returned an error."),
+              {
+                status: typeof evt.error?.status === "number" ? evt.error.status : undefined,
+                code: typeof evt.error?.type === "string" ? evt.error.type : undefined,
+              },
+            );
+            yield {
+              type: "error",
+              error: createProviderStreamError(
+                this.id,
+                cause,
+                "stream",
+                req.correlationId,
+              ),
+            };
+            return;
           }
         }
       }
     } catch (err: any) {
-      if (err.name === "AbortError") {
-        yield { type: "done", finishReason: "aborted" };
+      if (req.signal?.aborted || err?.name === "AbortError") {
+        yield { type: "cancelled", finishReason: "aborted" };
       } else {
-        yield { type: "error", error: `Erreur de streaming: ${err.message}` };
+        yield {
+          type: "error",
+          error: createProviderStreamError(
+            this.id,
+            err,
+            "stream",
+            req.correlationId,
+          ),
+        };
       }
+      return;
     }
+
+    if (!completed) yield { type: "interrupted" };
   }
 }
 

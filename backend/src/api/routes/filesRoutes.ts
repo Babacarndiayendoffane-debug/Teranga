@@ -4,17 +4,17 @@ import { nanoid } from "nanoid";
 import { PDFParse } from "pdf-parse";
 import mammoth from "mammoth";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { mkdir, readFile, unlink } from "node:fs/promises";
 import { requireAuth, type AuthedRequest } from "../../middleware/requireAuth.js";
 import { conversationRepo } from "../../db/repositories/conversationRepo.js";
 import { db } from "../../db/client.js";
+import { uploadsDirectory } from "../../paths.js";
+import { provenanceRepo } from "../../db/repositories/provenanceRepo.js";
 
 export const filesRoutes = Router();
 filesRoutes.use(requireAuth);
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const UPLOAD_DIR = path.resolve(__dirname, "../../../uploads");
+const UPLOAD_DIR = uploadsDirectory;
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_FILES = 5;
 const MAX_EXTRACTED_CHARS = 120_000;
@@ -108,6 +108,27 @@ const upload = multer({
       return;
     }
 
+    callback(null, true);
+  },
+});
+
+const replaceUpload = multer({
+  storage,
+  limits: {
+    fileSize: 10 * 1024 * 1024,
+    files: 1,
+    fields: 1,
+    parts: 2,
+  },
+  fileFilter: (_req, file, callback) => {
+    const extension = path.extname(file.originalname).toLowerCase();
+    const supported = supportedTypes[extension];
+    if (!supported || !supported.acceptedMimes.includes(file.mimetype.toLowerCase())) {
+      callback(new Error(
+        "Format non accepté. Utilise PDF, DOCX, TXT, MD, CSV, JPG, JPEG, PNG ou WEBP."
+      ));
+      return;
+    }
     callback(null, true);
   },
 });
@@ -220,13 +241,46 @@ filesRoutes.get("/", (req: AuthedRequest, res) => {
   }
 
   const files = db.prepare(
-    `SELECT id, original_name, mime_type, size_bytes, status, message_id, created_at
-     FROM files
-     WHERE user_id = ? AND conversation_id = ?
-     ORDER BY created_at ASC`
+    `SELECT f.id, f.original_name, f.mime_type, f.size_bytes, f.status,
+            f.lifecycle_status, f.message_id, f.created_at,
+            kd.id AS document_id,
+            kd.current_version_id,
+            kdv.version_number,
+            kd.lifecycle_status AS document_lifecycle_status
+     FROM files f
+     LEFT JOIN knowledge_document_versions kdv ON kdv.file_id = f.id
+     LEFT JOIN knowledge_documents kd ON kd.id = kdv.document_id
+     WHERE f.user_id = ? AND f.conversation_id = ?
+     ORDER BY f.created_at ASC`
   ).all(req.userId, conversationId);
 
   return res.json({ files });
+});
+
+filesRoutes.get("/documents", (req: AuthedRequest, res) => {
+  const conversationId = String(req.query.conversationId ?? "");
+  const conversation = conversationId ? conversationRepo.getById(conversationId) : null;
+  if (conversationId && (!conversation || conversation.user_id !== req.userId)) {
+    return res.status(404).json({ error: "Conversation introuvable." });
+  }
+  return res.json({
+    documents: provenanceRepo.listDocuments(db, req.userId!),
+  });
+});
+
+filesRoutes.get("/:id/history", (req: AuthedRequest, res) => {
+  const conversationId = String(req.query.conversationId ?? "");
+  const conversation = conversationId ? conversationRepo.getById(conversationId) : null;
+  if (conversationId && (!conversation || conversation.user_id !== req.userId)) {
+    return res.status(404).json({ error: "Conversation introuvable." });
+  }
+  const history = provenanceRepo.getDocumentHistory(
+    db,
+    req.userId!,
+    req.params.id,
+  );
+  if (!history) return res.status(404).json({ error: "Document introuvable." });
+  return res.json(history);
 });
 
 filesRoutes.post("/", (req: AuthedRequest, res) => {
@@ -299,8 +353,21 @@ filesRoutes.post("/", (req: AuthedRequest, res) => {
                VALUES (?, ?, ?, ?)`
             );
 
+            const provenanceChunks: Array<{ id: string; index: number; content: string }> = [];
             chunks.forEach((content, index) => {
-              insertChunk.run(nanoid(), item.id, index, content);
+              const chunkId = nanoid();
+              insertChunk.run(chunkId, item.id, index, content);
+              provenanceChunks.push({ id: chunkId, index, content });
+            });
+
+            provenanceRepo.registerImportedDocument(db, {
+              fileId: item.id,
+              ownerUserId: req.userId!,
+              conversationId,
+              extractedText: item.extractedText,
+              mimeType: item.mimeType,
+              sizeBytes: item.file.size,
+              chunks: provenanceChunks,
             });
           }
         });
@@ -337,6 +404,116 @@ filesRoutes.post("/", (req: AuthedRequest, res) => {
       }
     });
   });
+});
+
+filesRoutes.post("/:id/replace", (req: AuthedRequest, res) => {
+  replaceUpload.single("file")(req, res, (uploadError: unknown) => {
+    const receivedFile = req.file as Express.Multer.File | undefined;
+    if (uploadError) {
+      if (receivedFile) void unlink(receivedFile.path).catch(() => undefined);
+      const error = uploadError as Error & { code?: string };
+      if (error.code === "LIMIT_FILE_SIZE") {
+        return res.status(413).json({ error: "Le fichier doit faire 10 Mo maximum." });
+      }
+      return res.status(400).json({
+        error: error instanceof Error ? error.message : "Impossible de recevoir le remplacement.",
+      });
+    }
+    if (!receivedFile) {
+      return res.status(400).json({ error: "Sélectionne un fichier de remplacement." });
+    }
+
+    void (async () => {
+      try {
+        const oldFile = db.prepare(
+          `SELECT f.id, f.conversation_id, f.stored_name
+           FROM files f
+           JOIN knowledge_document_versions kdv ON kdv.file_id = f.id
+           JOIN knowledge_documents kd ON kd.id = kdv.document_id
+           WHERE f.id = ? AND f.user_id = ? AND f.lifecycle_status = 'active'
+             AND kd.owner_user_id = f.user_id
+             AND kd.current_version_id = kdv.id
+             AND kd.operational_status = 'active'
+             AND kdv.operational_status = 'active'`
+        ).get(req.params.id, req.userId) as
+          | { id: string; conversation_id: string | null; stored_name: string }
+          | undefined;
+        if (!oldFile) {
+          await unlink(receivedFile.path).catch(() => undefined);
+          return res.status(404).json({ error: "Document introuvable ou archivé." });
+        }
+
+        const extracted = await extractAndValidate(receivedFile);
+        const newFileId = nanoid();
+        const newStoredName = path.basename(receivedFile.filename);
+        const chunks = chunkText(extracted.text);
+
+        const replace = db.transaction(() => {
+          db.prepare(
+            `INSERT INTO files
+             (id, user_id, conversation_id, original_name, stored_name, mime_type,
+              size_bytes, status, lifecycle_status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')`
+          ).run(
+            newFileId,
+            req.userId,
+            oldFile.conversation_id,
+            path.basename(receivedFile.originalname).slice(0, 255),
+            newStoredName,
+            extracted.mimeType,
+            receivedFile.size,
+            extracted.text ? "indexed" : "uploaded",
+          );
+
+          const insertChunk = db.prepare(
+            `INSERT INTO document_chunks (id, file_id, chunk_index, content)
+             VALUES (?, ?, ?, ?)`
+          );
+          const provenanceChunks: Array<{ id: string; index: number; content: string }> = [];
+          chunks.forEach((content, index) => {
+            const chunkId = nanoid();
+            insertChunk.run(chunkId, newFileId, index, content);
+            provenanceChunks.push({ id: chunkId, index, content });
+          });
+
+          return provenanceRepo.replaceDocument(db, {
+            oldFileId: oldFile.id,
+            newFileId,
+            ownerUserId: req.userId!,
+            extractedText: extracted.text,
+            mimeType: extracted.mimeType,
+            sizeBytes: receivedFile.size,
+            chunks: provenanceChunks,
+          });
+        });
+        const result = replace();
+        return res.status(201).json({
+          documentId: result.documentId,
+          fileId: newFileId,
+          version: result.versionId,
+          lifecycleStatus: "active",
+        });
+      } catch (error) {
+        await unlink(receivedFile.path).catch(() => undefined);
+        console.error("[files/replace]", error);
+        return res.status(400).json({
+          error: error instanceof Error ? error.message : "Impossible de remplacer le document.",
+        });
+      }
+    })();
+  });
+});
+
+filesRoutes.patch("/:id/archive", (req: AuthedRequest, res) => {
+  const archived = provenanceRepo.archiveDocument(db, req.params.id, req.userId!);
+  if (!archived) return res.status(404).json({ error: "Document introuvable." });
+  return res.json({ lifecycleStatus: "archived" });
+});
+
+filesRoutes.patch("/:id/restore", (req: AuthedRequest, res) => {
+  const restored = provenanceRepo.restoreDocument(db, req.params.id, req.userId!);
+  if (!restored) return res.status(404).json({ error: "Document introuvable ou non archivé." });
+  return res.json({ lifecycleStatus: "active" });
 });
 
 filesRoutes.get("/:id/content", async (req: AuthedRequest, res) => {
@@ -390,7 +567,10 @@ filesRoutes.delete("/:id", async (req: AuthedRequest, res) => {
       return res.status(404).json({ error: "Fichier introuvable." });
     }
 
-    db.prepare(`DELETE FROM files WHERE id = ? AND user_id = ?`).run(file.id, req.userId);
+    db.transaction(() => {
+      provenanceRepo.retireDocument(db, file.id);
+      db.prepare(`DELETE FROM files WHERE id = ? AND user_id = ?`).run(file.id, req.userId);
+    })();
     await unlink(path.join(UPLOAD_DIR, file.stored_name)).catch(() => undefined);
 
     return res.status(204).end();
