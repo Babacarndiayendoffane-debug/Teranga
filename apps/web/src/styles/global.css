@@ -410,7 +410,7 @@ input::placeholder, textarea::placeholder {
     display: flex;
   }
 
-  .conv-actions button {
+  .conversation-item .conv-actions button {
     width: 32px;
     height: 32px;
   }
