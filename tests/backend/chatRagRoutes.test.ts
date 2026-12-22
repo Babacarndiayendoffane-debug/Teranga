@@ -18,6 +18,7 @@ vi.mock("../../backend/src/ai/documentRetrieval.js", () => ({
 }));
 
 vi.mock("../../backend/src/ai/registry.js", () => ({
+  automaticProviderOrder: ["gemini", "openrouter", "groq", "cloudflare"],
   getProvider: mocks.getProvider,
 }));
 
