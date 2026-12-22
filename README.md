@@ -208,7 +208,7 @@ AI providers are implementation components. **TERANGA remains the product identi
 ### 1. Clone the repository
 
 ```powershell
-git clone https://github.com/Babacarndiayendoffane-debug/Teranga.git
+Clone the repository from its GitHub page, then enter the project directory:
 cd Teranga
 ```
 
