@@ -33,6 +33,11 @@ jobs:
       - name: Smoke-test PDF parser runtime
         run: node --input-type=module -e "import('pdf-parse').then(() => console.log('pdf-parse runtime OK'))"
 
+      - name: Check owner transfer utilities syntax
+        run: |
+          node --check backend/scripts/export-owner.mjs
+          node --check backend/scripts/import-owner.mjs
+
       - name: Type-check backend and test sources
         run: npm run typecheck:test
 
