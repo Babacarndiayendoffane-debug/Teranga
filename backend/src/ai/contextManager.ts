@@ -17,11 +17,15 @@ export interface StoredMessage {
  */
 export function buildContext(history: StoredMessage[]): ChatMessage[] {
   const recent = history.slice(-MAX_CONTEXT_MESSAGES);
-  return recent.map((m) => ({
+  const currentMessageIndex = recent.length - 1;
+
+  return recent.map((m, index) => ({
     role: m.role === "system" ? "user" : m.role,
+    // The current request is bounded by chatSchema (32,000 chars).
+    // Preserve it in full; apply the smaller cap only to older history.
     content:
-      m.content.length > MAX_CHARS_PER_MESSAGE
-        ? m.content.slice(0, MAX_CHARS_PER_MESSAGE) + "\n[...tronqué...]"
-        : m.content,
+      index === currentMessageIndex || m.content.length <= MAX_CHARS_PER_MESSAGE
+        ? m.content
+        : m.content.slice(0, MAX_CHARS_PER_MESSAGE) + "\n[...tronqué...]",
   }));
 }

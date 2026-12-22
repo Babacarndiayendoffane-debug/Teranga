@@ -14,6 +14,7 @@
     "migrate": "npm run migrate -w @teranga/backend",
     "owner:bootstrap": "npm run owner:bootstrap -w @teranga/backend",
     "test": "npm run test -w @teranga/backend",
+    "typecheck:test": "tsc -p tsconfig.tests.json",
     "diagnose": "node scripts/diagnose.mjs"
   },
   "devDependencies": {

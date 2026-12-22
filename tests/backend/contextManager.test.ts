@@ -12,7 +12,7 @@ describe("buildContext", () => {
 
   it("applique une fenêtre glissante au-delà de 20 messages", () => {
     const history = Array.from({ length: 30 }, (_, i) => ({
-      role: (i % 2 === 0 ? "user" : "assistant") as const,
+      role: i % 2 === 0 ? "user" as const : "assistant" as const,
       content: `message ${i}`,
     }));
     const result = buildContext(history);
@@ -21,10 +21,23 @@ describe("buildContext", () => {
     expect(result[result.length - 1].content).toBe("message 29");
   });
 
-  it("tronque les messages individuels trop longs", () => {
-    const longMessage = "a".repeat(10000);
-    const result = buildContext([{ role: "user", content: longMessage }]);
-    expect(result[0].content.length).toBeLessThan(10000);
+  it("préserve intégralement le message courant au-delà de 8 000 caractères", () => {
+    const currentMessage = "question ".repeat(1200);
+    const result = buildContext([{ role: "user", content: currentMessage }]);
+    expect(result).toHaveLength(1);
+    expect(result[0].content).toBe(currentMessage);
+  });
+
+  it("limite les anciens messages sans tronquer le message courant", () => {
+    const previousMessage = "a".repeat(10000);
+    const currentMessage = "b".repeat(12000);
+    const result = buildContext([
+      { role: "user", content: previousMessage },
+      { role: "user", content: currentMessage },
+    ]);
+
+    expect(result[0].content).toHaveLength(8000 + "\n[...tronqué...]".length);
     expect(result[0].content).toContain("[...tronqué...]");
+    expect(result[1].content).toBe(currentMessage);
   });
 });
