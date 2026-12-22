@@ -28,3 +28,6 @@ backend/uploads/
 **/*owner-transfer*.json
 backend/data/
 **/teranga-*.sqlite
+
+# Local editor/test backup copies
+*.bak
