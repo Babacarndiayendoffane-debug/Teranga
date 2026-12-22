@@ -2,8 +2,10 @@ import cookieParser from "cookie-parser";
 import express from "express";
 import jwt from "jsonwebtoken";
 import type { AddressInfo } from "node:net";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   retrieveDocumentChunks: vi.fn(),
@@ -31,6 +33,7 @@ import { userRepo } from "../../backend/src/db/repositories/userRepo.js";
 import { nanoid } from "nanoid";
 import { db } from "../../backend/src/db/client.js";
 import { provenanceRepo } from "../../backend/src/db/repositories/provenanceRepo.js";
+import { uploadsDirectory } from "../../backend/src/paths.js";
 
 const app = express();
 app.use(express.json());
@@ -48,6 +51,7 @@ let capturedRequests: CompletionRequest[];
 let semanticRequests: CompletionRequest[];
 let semanticRelevantIds: string[] | null;
 let generatedResponse: string;
+const testUploadPaths: string[] = [];
 
 const PUBLIC_CHAT_ERROR =
   "TERANGA rencontre momentanément une difficulté pour générer une réponse. Réessaie dans quelques instants.";
@@ -135,6 +139,11 @@ afterAll(async () => {
   });
 });
 
+afterEach(() => {
+  for (const filePath of testUploadPaths) rmSync(filePath, { force: true });
+  testUploadPaths.length = 0;
+});
+
 async function postChat(id = conversationId, query = "Que dit le document ?") {
   const response = await fetch(`${baseUrl}/api/chat`, {
     method: "POST",
@@ -162,6 +171,35 @@ function terminalEvents(events: Array<Record<string, unknown>>) {
     typeof event.type === "string" &&
     ["done", "error", "cancelled", "interrupted"].includes(event.type),
   );
+}
+
+function attachImageToUserMessage(messageId: string, originalName = "photo-voiture.png") {
+  const suffix = nanoid();
+  const fileId = `chat-image-${suffix}`;
+  const storedName = `${fileId}.png`;
+  const bytes = Buffer.from("image bytes retained for follow-up context");
+
+  mkdirSync(uploadsDirectory, { recursive: true });
+  const filePath = path.join(uploadsDirectory, storedName);
+  writeFileSync(filePath, bytes);
+  testUploadPaths.push(filePath);
+
+  db.prepare(
+    `INSERT INTO files
+     (id, user_id, conversation_id, message_id, original_name, stored_name,
+      mime_type, size_bytes, status)
+     VALUES (?, ?, ?, ?, ?, ?, 'image/png', ?, 'indexed')`
+  ).run(
+    fileId,
+    userId,
+    conversationId,
+    messageId,
+    originalName,
+    storedName,
+    bytes.byteLength,
+  );
+
+  return { fileId, bytes };
 }
 
 function createPersistedRetrievalChunk(
@@ -216,6 +254,60 @@ function createPersistedRetrievalChunk(
   };
 }
 describe("chat RAG route", () => {
+  it("keeps an earlier image attachment on its original message during follow-up turns", async () => {
+    mocks.retrieveDocumentChunks.mockReturnValue([]);
+    const earlierUserMessage = conversationRepo.addMessage(
+      conversationId,
+      "user",
+      "Voici une photo de voiture.",
+    );
+    attachImageToUserMessage(earlierUserMessage.id);
+    conversationRepo.addMessage(conversationId, "assistant", "J'ai reçu la photo.");
+
+    const followUp = "Quelle couleur a la voiture ?";
+    const { response, body } = await postChat(conversationId, followUp);
+    const generation = capturedRequests[0];
+    const earlierContextMessage = generation.messages.find(
+      (entry) => entry.content === earlierUserMessage.content,
+    );
+    const image = earlierContextMessage?.attachments?.find(
+      (attachment) => attachment.name === "photo-voiture.png",
+    );
+
+    expect(response.status).toBe(200);
+    expect(image).toMatchObject({ name: "photo-voiture.png", mimeType: "image/png" });
+    expect(image?.data).toBe(
+      Buffer.from("image bytes retained for follow-up context").toString("base64"),
+    );
+    expect(generation.messages.at(-1)?.content).toBe(followUp);
+    expect(generation.messages.at(-1)?.attachments ?? []).toHaveLength(0);
+    expect(body).toContain('"type":"done"');
+  });
+
+  it("rejects follow-up requests that retain images when the selected provider has no vision support", async () => {
+    const earlierUserMessage = conversationRepo.addMessage(
+      conversationId,
+      "user",
+      "Voici une photo à analyser.",
+    );
+    attachImageToUserMessage(earlierUserMessage.id);
+    mocks.getProvider.mockReturnValue({
+      id: "groq",
+      supportsVision: () => false,
+      streamCompletion: mocks.streamCompletion,
+    });
+
+    const beforeCount = conversationRepo.getMessages(conversationId).length;
+    const { response } = await postChat(conversationId, "Que représente cette photo ?");
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: "Le modèle sélectionné ne prend pas en charge l'analyse des images de cette conversation.",
+    });
+    expect(conversationRepo.getMessages(conversationId)).toHaveLength(beforeCount);
+    expect(mocks.streamCompletion).not.toHaveBeenCalled();
+  });
+
   it("persists and emits backend citations only for transmitted provenance candidates", async () => {
     const suffix = nanoid();
     const fileId = `prov-file-${suffix}`;

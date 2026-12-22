@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { requireAuth, type AuthedRequest } from "../../middleware/requireAuth.js";
 import { conversationRepo, type Conversation } from "../../db/repositories/conversationRepo.js";
-import { buildContext } from "../../ai/contextManager.js";
+import { buildContext, MAX_CONTEXT_MESSAGES } from "../../ai/contextManager.js";
 import { getProvider } from "../../ai/registry.js";
 import { routeWithFallback } from "../../ai/providerRouter.js";
 import { persistProviderEvent } from "../../ai/providerEvents.js";
@@ -256,32 +256,53 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
       return res.status(400).json({ error: "Un même fichier ne peut pas être joint plusieurs fois." });
     }
 
-    if (submittedFileIds.length > 0) {
-      const placeholders = submittedFileIds.map(() => "?").join(",");
-      const selectedFiles = db.prepare(
-        `SELECT id, mime_type FROM files
-         WHERE user_id = ? AND conversation_id = ?
-           AND message_id IS NULL AND id IN (${placeholders})`
-      ).all(req.userId, conversationId, ...submittedFileIds) as Array<{
-        id: string;
-        mime_type: string;
-      }>;
+    const selectedFiles = submittedFileIds.length > 0
+      ? (() => {
+          const placeholders = submittedFileIds.map(() => "?").join(",");
+          return db.prepare(
+            `SELECT id, mime_type FROM files
+             WHERE user_id = ? AND conversation_id = ?
+               AND message_id IS NULL AND id IN (${placeholders})`
+          ).all(req.userId, conversationId, ...submittedFileIds) as Array<{
+            id: string;
+            mime_type: string;
+          }>;
+        })()
+      : [];
 
-      if (selectedFiles.length !== submittedFileIds.length) {
-        return res.status(400).json({
-          error: "Certains fichiers sont introuvables, déjà utilisés ou ne t'appartiennent pas.",
-        });
-      }
+    if (selectedFiles.length !== submittedFileIds.length) {
+      return res.status(400).json({
+        error: "Certains fichiers sont introuvables, déjà utilisés ou ne t'appartiennent pas.",
+      });
+    }
 
-      const includesImage = selectedFiles.some((file) =>
-        file.mime_type.startsWith("image/")
-      );
+    const existingMessages = conversationRepo.getMessages(conversationId);
+    const editIndex = editMessageId
+      ? existingMessages.findIndex((item) => item.id === editMessageId)
+      : -1;
+    const previousContextMessages = editMessageId
+      ? editIndex >= 0
+        ? existingMessages.slice(Math.max(0, editIndex - MAX_CONTEXT_MESSAGES + 1), editIndex + 1)
+        : []
+      : existingMessages.slice(-(MAX_CONTEXT_MESSAGES - 1));
+    const previousMessageIds = previousContextMessages.map((item) => item.id);
+    const hasPreviousImage = previousMessageIds.length > 0
+      ? Boolean(db.prepare(
+          `SELECT 1 AS present
+           FROM files
+           WHERE user_id = ? AND conversation_id = ?
+             AND message_id IN (${previousMessageIds.map(() => "?").join(",")})
+             AND mime_type LIKE 'image/%'
+           LIMIT 1`
+        ).get(req.userId, conversationId, ...previousMessageIds))
+      : false;
+    const includesImage = selectedFiles.some((file) => file.mime_type.startsWith("image/"))
+      || hasPreviousImage;
 
-      if (includesImage && !getProvider(modelConfig.provider).supportsVision()) {
-        return res.status(400).json({
-          error: "Le modèle sélectionné ne prend pas en charge l'analyse des images.",
-        });
-      }
+    if (includesImage && !getProvider(modelConfig.provider).supportsVision()) {
+      return res.status(400).json({
+        error: "Le modèle sélectionné ne prend pas en charge l'analyse des images de cette conversation.",
+      });
     }
     metrics.conversationSetupMs = performance.now() - conversationSetupStartedAt - (metrics.memoryMs ?? 0);
   } catch (err: any) {
@@ -337,14 +358,78 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
         throw new Error("Impossible d'associer tous les fichiers au message.");
       }
     }
-    const history = conversationRepo.getMessages(conversationId).map((m) => ({
+    const storedHistory = conversationRepo.getMessages(conversationId);
+    const history = storedHistory.map((m) => ({
       role: m.role as "user" | "assistant" | "system",
       content: m.content,
     }));
+    const contextMessageIds = storedHistory
+      .slice(-MAX_CONTEXT_MESSAGES)
+      .map((m) => m.id);
     contextMessages = buildContext(history);
     metrics.historyAndContextMs = performance.now() - contextStartedAt;
 
     if (messageIdForAttachments) {
+      const previousMessageIds = contextMessageIds.filter((id) => id !== messageIdForAttachments);
+      if (previousMessageIds.length > 0) {
+        const attachmentStartedAt = performance.now();
+        const placeholders = previousMessageIds.map(() => "?").join(",");
+        const previousFiles = db.prepare(
+          `SELECT f.message_id, f.original_name, f.stored_name, f.mime_type,
+                  CASE WHEN COUNT(dc.id) > 0 THEN 1 ELSE 0 END AS has_extracted_text
+           FROM files f
+           LEFT JOIN document_chunks dc ON dc.file_id = f.id
+           WHERE f.message_id IN (${placeholders})
+             AND f.user_id = ? AND f.conversation_id = ?
+           GROUP BY f.id
+           ORDER BY f.created_at ASC`
+        ).all(...previousMessageIds, req.userId, conversationId) as Array<{
+          message_id: string;
+          original_name: string;
+          stored_name: string;
+          mime_type: string;
+          has_extracted_text: number;
+        }>;
+
+        const previousAttachments = await Promise.all(previousFiles.map(async (file) => {
+          if (file.mime_type.startsWith("image/")) {
+            const safeName = path.basename(file.stored_name);
+            const imageBytes = await readFile(path.join(UPLOAD_DIR, safeName));
+            return {
+              messageId: file.message_id,
+              attachment: {
+                name: file.original_name,
+                mimeType: file.mime_type,
+                data: imageBytes.toString("base64"),
+              } satisfies AIMessageAttachment,
+            };
+          }
+          if (!file.has_extracted_text) {
+            return {
+              messageId: file.message_id,
+              attachment: {
+                name: file.original_name,
+                mimeType: file.mime_type,
+                text: "Aucun texte extractible n'a été trouvé dans ce fichier. Les PDF scannés nécessitent une étape OCR.",
+              } satisfies AIMessageAttachment,
+            };
+          }
+          return null;
+        }));
+
+        for (const previous of previousAttachments) {
+          if (!previous) continue;
+          const messageIndex = contextMessageIds.indexOf(previous.messageId);
+          const targetMessage = contextMessages[messageIndex];
+          if (!targetMessage || targetMessage.role !== "user") continue;
+          contextMessages[messageIndex] = {
+            ...targetMessage,
+            attachments: [...(targetMessage.attachments ?? []), previous.attachment],
+          };
+        }
+        metrics.attachmentPreparationMs = performance.now() - attachmentStartedAt;
+      }
+
       const attachmentStartedAt = performance.now();
       const attachedFiles = db.prepare(
         `SELECT f.id, f.original_name, f.stored_name, f.mime_type,
@@ -381,7 +466,7 @@ chatRoutes.post("/", async (req: AuthedRequest, res) => {
         }
         return null;
       }))).filter((attachment): attachment is AIMessageAttachment => attachment !== null);
-      metrics.attachmentPreparationMs = performance.now() - attachmentStartedAt;
+      metrics.attachmentPreparationMs = (metrics.attachmentPreparationMs ?? 0) + performance.now() - attachmentStartedAt;
 
       // Retrieval searches this user's active knowledge base, not only the current conversation.
       let retrievedChunks: Array<{

@@ -1,6 +1,6 @@
 import type { ChatMessage } from "./AIProvider.js";
 
-const MAX_CONTEXT_MESSAGES = 20; // fenêtre glissante simple pour la V1
+export const MAX_CONTEXT_MESSAGES = 20; // fenêtre glissante simple pour la V1
 const MAX_CHARS_PER_MESSAGE = 8000;
 
 export interface StoredMessage {
