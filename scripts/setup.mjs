@@ -38,6 +38,7 @@ try {
 
 console.log("\n✅ Configuration terminée.");
 console.log("\n⚠️  IMPORTANT : ouvrez backend/.env et renseignez :");
-console.log("    - ANTHROPIC_API_KEY (obligatoire pour que le chat fonctionne réellement)");
+console.log("    - GEMINI_API_KEY (fournisseur IA principal recommandé)");
+console.log("    - Les autres clés fournisseur sont facultatives et activées selon votre configuration.");
 console.log("    - JWT_SECRET (générez une valeur aléatoire, ex: openssl rand -base64 48)");
 console.log("\nPuis lancez : npm run dev");
