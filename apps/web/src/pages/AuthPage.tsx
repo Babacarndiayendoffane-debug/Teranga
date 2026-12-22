@@ -115,7 +115,7 @@ export function AuthPage() {
             letterSpacing: "0.04em",
           }}
         >
-          Founded by Babacar Ndiaye
+          TERANGA
         </p>
       </div>
 
